@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress Manager 1.1  |  Creator: W6W  |  offers-pishnahadat.vercel.app
+#  VidCompress Manager 1.2  |  Creator: W6W  |  offers-pishnahadat.vercel.app
 #
 #  Install, update, repair, roll back and uninstall VidCompress (vc) - from a
 #  touch-friendly menu or from the command line.
@@ -27,7 +27,7 @@
 #  Environment:  VC_BRANCH  VC_REPO  VC_RAW_BASE  VC_SHA256  VC_BIN_DIR
 # =============================================================================
 
-MGR_VERSION="1.1"
+MGR_VERSION="1.2"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 REPO_DEFAULT="Alireza123456w6w/V.C.-a-video-compresser-for-termux"
@@ -209,6 +209,45 @@ refresh_latest() {   # sets LATEST_VER and LATEST_STATE: current | update | new 
   else LATEST_STATE="current"; fi
   return 0
 }
+fetch_changelog() {
+  [[ -n $RAW_BASE ]] || return 1
+  fetch "$RAW_BASE/CHANGELOG.md" "$WORK/CHANGELOG.md" || return 1
+  [[ -s $WORK/CHANGELOG.md ]] || return 1
+  grep -q '^# .*Changelog' "$WORK/CHANGELOG.md" 2>/dev/null || return 1
+  return 0
+}
+show_changelog() {   # $1 old version (empty = latest only)  $2 new version
+  local oldv=${1:-} newv=${2:-} line v active=0 found=0
+  [[ -n $newv ]] || newv=$LATEST_VER
+  if [[ -n $oldv ]]; then echo "${C_B}What's new ($oldv -> $newv)${C_0}"
+  else echo "${C_B}What's new in $newv${C_0}"
+  fi
+  while IFS= read -r line; do
+    if [[ $line =~ ^##\ \[([^]]+)\] ]]; then
+      v=${BASH_REMATCH[1]}
+      active=0
+      if [[ -n $oldv ]]; then
+        if ver_gt "$v" "$oldv" && ! ver_gt "$v" "$newv"; then active=1; found=1; fi
+      elif [[ $v == "$newv" ]]; then
+        active=1; found=1
+      fi
+      (( active )) && printf '%s\n' "$line"
+    elif [[ $line == "## "* ]]; then
+      active=0
+    elif (( active )); then
+      printf '%s\n' "$line"
+    fi
+  done < "$WORK/CHANGELOG.md"
+  (( found )) || dim "  No changelog entries were found for this version."
+}
+show_update_changelog() {   # $1 old version  $2 new version
+  if fetch_changelog; then
+    echo
+    show_changelog "$1" "$2"
+  else
+    dim "  Changelog is unavailable for this release."
+  fi
+}
 
 # ---------------------------------------------------------- file placement ---
 put_file() {   # $1 source  $2 destination   (atomic: build next to it, then rename)
@@ -314,6 +353,9 @@ do_install() {   # $1 = install | update | repair
   if [[ -n $oldv && $oldv != "$REMOTE_VER" ]]; then ok "vc updated: $oldv -> $REMOTE_VER"
   elif [[ -n $oldv ]]; then ok "vc $REMOTE_VER reinstalled."
   else ok "vc $REMOTE_VER installed."; fi
+  if [[ -n $oldv ]] && ver_gt "$REMOTE_VER" "$oldv"; then show_update_changelog "$oldv" "$REMOTE_VER"
+  elif [[ -z $oldv ]]; then show_update_changelog "" "$REMOTE_VER"
+  fi
   dim "   vc      -> the tool            vcman -> this manager (menu)"
   dim "   vcdel   -> uninstall           by $CREATOR - $WEBSITE"
   in_path || warn "$BIN_DIR is not in your PATH. Add it:  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
@@ -327,7 +369,11 @@ do_check() {
     return 2
   fi
   if [[ -z $lv ]]; then info "vc is not installed. Latest version: $LATEST_VER"; return 10; fi
-  if [[ $LATEST_STATE == update ]]; then info "Update available: $lv -> $LATEST_VER   (run: vcman --update)"; return 10; fi
+  if [[ $LATEST_STATE == update ]]; then
+    info "Update available: $lv -> $LATEST_VER   (run: vcman --update)"
+    show_update_changelog "$lv" "$LATEST_VER"
+    return 10
+  fi
   ok "vc $lv is up to date."; return 0
 }
 do_rollback() {   # $1 = optional number
