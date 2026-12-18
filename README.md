@@ -8,7 +8,7 @@
 
 Compress, repair, subtitle, stabilize, inspect and organize videos directly on Android.
 
-![Version](https://img.shields.io/badge/version-3.8.3-blue)
+![Version](https://img.shields.io/badge/version-3.8.4-blue)
 ![Shell](https://img.shields.io/badge/shell-bash-4EAA25)
 ![Platform](https://img.shields.io/badge/platform-Termux%20%2F%20Android-brightgreen)
 ![Engine](https://img.shields.io/badge/engine-ffmpeg-007808)
@@ -336,7 +336,7 @@ Created by **W6W**.
 
 فشرده‌سازی، تعمیر، مدیریت زیرنویس، تثبیت تصویر، استخراج فریم و ابزارهای کاربردی ویدیویی؛ همه در یک اسکریپت Bash.
 
-![Version](https://img.shields.io/badge/version-3.8.3-blue)
+![Version](https://img.shields.io/badge/version-3.8.4-blue)
 
 ## ✨ قابلیت‌ها
 

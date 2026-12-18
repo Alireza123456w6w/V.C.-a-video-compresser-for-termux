@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress (vc) v3.8.3 - ffmpeg video compression toolkit for Termux
+#  VidCompress (vc) v3.8.4 - ffmpeg video compression toolkit for Termux
 #  Creator : W6W
 #  Website : offers-pishnahadat.vercel.app
 #
@@ -18,6 +18,9 @@
 #     vc --delogo video.mp4   # find the logo / watermark by itself and paint it out (NEW)
 #     vc -y -p target -t 95 video.mp4     # CLI: compress to ~95 MB
 #     vc -h                   # all options
+#
+#  What's new in 3.8.4 (temporary updater test):
+#   + TEST ONLY: confirms the installer displays the matching release changelog. No application features changed.
 #
 #  What's new in 3.8.3:
 #   + FIXED: when a self-test ran out of time, only the test itself was stopped - ffmpeg and anything it started kept running (CPU,
@@ -308,7 +311,7 @@
 #     "after finishing" action
 # =============================================================================
 
-VERSION="3.8.3"
+VERSION="3.8.4"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vidcompress"
