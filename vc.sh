@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress (vc) v3.6.0 - ffmpeg video compression toolkit for Termux
+#  VidCompress (vc) v3.8.3 - ffmpeg video compression toolkit for Termux
 #  Creator : W6W
 #  Website : offers-pishnahadat.vercel.app
 #
@@ -18,6 +18,43 @@
 #     vc --delogo video.mp4   # find the logo / watermark by itself and paint it out (NEW)
 #     vc -y -p target -t 95 video.mp4     # CLI: compress to ~95 MB
 #     vc -h                   # all options
+#
+#  What's new in 3.8.3:
+#   + FIXED: when a self-test ran out of time, only the test itself was stopped - ffmpeg and anything it started kept running (CPU,
+#     battery). Every test now runs as its own process group and the WHOLE group is stopped (checked with nested sleep / ffmpeg).
+#   + New test: the logo that is not at its place in the first picture, in FIXED mode too (full self-test).
+#   + The AI build prints the full 40-character ncnn commit it checked.
+#
+#  What's new in 3.8.2:
+#   + FIXED (logo remover): a logo on screen from the very first frame could be left there for the first seconds (busy or bright
+#     background: the window scan did not see it). vc now looks for the found logo's OUTLINE in every stretch without a logo
+#     (moving mode) and, in fixed mode, when the logo is not at its place in the first picture.
+#   + A duplicated helper (free_bytes) removed.
+#
+#  What's new in 3.8.1:
+#   + SECURITY: a hostile .w6w (shared with its password) could RUN COMMANDS on the phone just by being looked at (--w6w info).
+#     Every manifest field is now checked before it is used, and "info" verifies the file's integrity code like the other commands.
+#     Also: a subtitle language tag can no longer write outside the folder; odd file names are ignored by the finders.
+#   + .w6w: 16-byte salt for new files (PBKDF2-HMAC-SHA256). Old files still open. Files made now need vc 3.8.1+.
+#   + FIXED: the FRAME STABILIZER could not follow any frame (an awk name clash). All modes work now.
+#   + AI mode: the ncnn source is checked against the release commit; model files are remembered by SHA-256 and checked on every use.
+#     AI video: phone videos with a variable frame rate keep their length; free space is checked first; any audio codec works.
+#   + vc --selftest ai : builds the AI engine and really runs all three models. New tests in quick / full.
+#
+#  What's new in 3.8.0:
+#   + AI MODE: vc --enhance --enhance-preset ai FILE (menu 15 -> 6). Real-ESRGAN (open source) on the phone's CPU through ncnn. vc DOWNLOADS everything
+#     itself the first time: the ncnn source, the model files (lite 2.4 MB / standard 33 MB / art 9 MB) and builds ncnn (only the 19 layers needed:
+#     a few minutes, once) plus a small tool (embedded in this file). --ai-install / --ai-status / --ai-model / --ai-tile / --ai-threads.
+#     Pictures (up to ~2.5 MP) and videos (picture by picture; vc measures one picture first and tells how long it will take).
+#   + fix: the frame finder no longer stops on phone videos with a variable frame rate ("non monotonically increasing dts").
+#
+#  What's new in 3.7.0:
+#   + ENHANCER (menu 15 / e, vc --enhance FILE ...) for pictures AND videos. It first LOOKS at the material (noise, block artefacts,
+#     softness, brightness, colour - measured on crops at full resolution) and builds only the chain it needs:
+#     deblock -> denoise -> deband -> enlarge (lanczos) -> detail (CAS + clarity) -> tone / colour -> grain.
+#     Clean material is left alone. Presets: auto, restore, upscale, crisp, clean; --enhance-level 1-3; every stage can be forced or turned off.
+#     An AI upscaler (realesrgan / realsr / waifu2x ncnn, or --enhance-ai-cmd) is used when it is installed; otherwise the classic engine.
+#     --enhance-analyze shows what was measured and what would be done, without writing anything.
 #
 #  What's new in 3.6.0:
 #   + FRAME STABILIZER (menu 14 / vc --frame-stab MODE FILE): finds a frame, screen, phone or sheet of paper (any four-sided object)
@@ -271,7 +308,7 @@
 #     "after finishing" action
 # =============================================================================
 
-VERSION="3.6.0"
+VERSION="3.8.3"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vidcompress"
@@ -972,13 +1009,14 @@ find_srt() {   # $1 video [$2 "ask"] -> echoes the .srt that sits next to it (ex
 
 # ---------------------------------------------------------------- subtitle finder (like the video finder)
 FS_ALL=()
+FIND_LINE=$'^[0-9]+(\\.[0-9]+)?\t[0-9]+\t/'     # "time<TAB>size<TAB>/path" and nothing else
 fs_scan() {   # one pass over the phone's shared storage -> FS_ALL ("epoch<TAB>size<TAB>path", newest first)
   local line
   fv_root
   FS_ALL=()
   printf '  %sLooking for subtitle files on your phone...%s' "$C_D" "$C_0"
   while IFS= read -r line; do
-    [[ -n $line ]] && FS_ALL+=("$line")
+    [[ $line =~ $FIND_LINE ]] && FS_ALL+=("$line")
   done < <(timeout 120 find -H "$FV_ROOT" -maxdepth 9 \
       \( -name '.*' -o -iname cache -o -iname thumbnails -o -path '*/Android/data' -o -path '*/Android/obb' \) -prune -o \
       -type f -iname '*.srt' -size +10c -printf '%T@\t%s\t%p\n' 2>/dev/null | sort -rn)
@@ -1412,6 +1450,7 @@ build_vf() {
   case $SRC_FIELD in tt|bb|tb|bt) (( DEINT )) && f+=("yadif=mode=0:parity=-1:deint=1");; esac
   [[ -n $LOGO_GRAPH ]] && f+=("$LOGO_GRAPH")       # logo removal works on the untouched source picture
   [[ -n $FS_GRAPH ]] && f+=("$FS_GRAPH")           # the frame stabilizer too (it must see every source picture, so it comes before fps / scale)
+  [[ -n $ENH_VF ]] && f+=("$ENH_VF")               # the enhancer: clean-up, enlarging, detail, tone (its own scale; HEIGHT is 0 in this mode)
   [[ -n $CROP_VF ]] && f+=("$CROP_VF")
   # frame-rate limit FIRST: dropped frames are never scaled or denoised
   if (( FPS > 0 )) && awk -v s="$SRC_FPS" -v t="$FPS" 'BEGIN{ exit !(s > t+0.5) }'; then
@@ -1829,6 +1868,12 @@ compress_file() {
       tally fail; return 1
     fi
   fi
+  if (( ENH_MODE )); then              # look at the video and plan the chain BEFORE anything is built
+    if ! enh_prepare "$src"; then
+      add_result "$name" "$(human "$in_sz")" "-" "-" "-" "FAILED (enhance plan)" "$src" ""
+      tally fail; return 1
+    fi
+  fi
   TMPD=$(mktemp -d) || { err "Cannot create temp dir."; [[ -n $LGD ]] && rm -rf -- "$LGD"; [[ -n $FSD ]] && rm -rf -- "$FSD"; return 1; }
   (( LOGO_MODE )) && logo_install "$TMPD"
   [[ -n $FS_MODE ]] && fs_install "$TMPD"
@@ -1894,7 +1939,7 @@ compress_file() {
   (( CT_FAST )) && fast=(-movflags +faststart)
   (( OT_DIRECT )) && fast=()
 
-  CROP_VF=""; (( AUTOCROP )) && [[ -z $FS_MODE ]] && autocrop_find "$src"
+  CROP_VF=""; (( AUTOCROP )) && [[ -z $FS_MODE ]] && (( ! ENH_MODE )) && autocrop_find "$src"
   case $SRC_FIELD in tt|bb|tb|bt) (( DEINT )) && printf '  %sInterlaced picture - deinterlacing%s\n' "$C_D" "$C_0";; esac
   vf=$(build_vf)
   [[ -n $subfilter ]] && vf="${vf:+$vf,}$subfilter"
@@ -1919,7 +1964,7 @@ compress_file() {
       "${AENC[@]}" "${scodec[@]}" "${submeta[@]}" "${META[@]}" "${fast[@]}" "${fmt[@]}" -max_muxing_queue_size 2048 "$tmp" )
     rc=$?
   fi
-  rm -rf "$TMPD"; TMPD=""; LOGO_GRAPH=""; FS_GRAPH=""; FS_ALPHA=0
+  rm -rf "$TMPD"; TMPD=""; LOGO_GRAPH=""; FS_GRAPH=""; FS_ALPHA=0; ENH_VF=""
 
   if (( rc != 0 )) || [[ ! -s $tmp ]]; then
     err "ffmpeg failed (exit $rc). Last log lines:"
@@ -1976,7 +2021,7 @@ done_output() {   # $1 src -> echo the finished output of an earlier run (needs 
 is_vc_output() {   # 0 = this file name looks like something vc itself produced
   local b=${1##*/}; b=${b%.*}
   [[ -n $SUFFIX && $b == *"$SUFFIX" ]] && return 0
-  case $b in *_repaired|*_fixed|*_shifted|*_subbed|*_burned|*_nosub|*_compare|*_compressed|*_nologo|*_stab) return 0;; esac
+  case $b in *_repaired|*_fixed|*_shifted|*_subbed|*_burned|*_nosub|*_compare|*_compressed|*_nologo|*_stab|*_enhanced) return 0;; esac
   return 1
 }
 
@@ -2300,7 +2345,7 @@ fv_scan() {   # one pass over the phone's shared storage -> FV_ALL ("epoch<TAB>s
   FV_ALL=()
   printf '  %sLooking for videos on your phone...%s' "$C_D" "$C_0"
   while IFS= read -r line; do
-    [[ -n $line ]] && FV_ALL+=("$line")
+    [[ $line =~ $FIND_LINE ]] && FV_ALL+=("$line")
   done < <(timeout 120 find -H "${roots[@]}" -maxdepth 9 \
       \( -name '.*' -o -iname cache -o -iname thumbnails -o -path '*/Android/data' -o -path '*/Android/obb' \) -prune -o \
       -type f -regextype posix-extended -iregex ".*\.($VIDEO_EXT)" -size +100k -printf '%T@\t%s\t%p\n' 2>/dev/null | sort -rn)
@@ -2616,9 +2661,6 @@ sub_lang_norm() {   # what the person typed -> 2/3-letter language code ("Persia
     "") echo und; return;;
   esac
   if [[ $l =~ ^[a-z]{2,3}$ ]]; then echo "$l"; else echo und; fi
-}
-free_bytes() {   # $1 dir -> bytes free there (0 = unknown)
-  df -Pk -- "$1" 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ { printf "%.0f", $4 * 1024; f = 1 } END { if (!f) printf "0" }'
 }
 sub_has_iconv() { command -v iconv >/dev/null 2>&1; }
 _sub_is_utf8_awk() {   # $1 file -> 0 = valid UTF-8 text (pure awk)
@@ -2973,7 +3015,7 @@ sub_extract() {   # $1 video -> dump subtitle streams to .srt files
   mkdir -p "$CONF_DIR" 2>/dev/null
   for k in "${sel[@]}"; do
     IFS=, read -r codec lang <<<"${subs[k]}"
-    suffix=${lang:-track$(( k + 1 ))}
+    suffix=${lang//[^A-Za-z0-9_-]/}; suffix=${suffix:0:16}; suffix=${suffix:-track$(( k + 1 ))}      # the tag comes from the video file
     out=$(unique_file "$dir" "${base}_${suffix}" "srt")
     if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$vid" -map "0:s:$k" -c:s srt "$out" 2>>"$LOG"; then
       ok "Extracted: $(pretty "$out")"
@@ -4053,7 +4095,9 @@ unique_dir() {   # parent base -> a folder path that does not exist yet (parent 
   while [[ -e $out ]]; do n=$(( n + 1 )); out="$parent/${base}_$n"; done
   printf '%s' "$out"
 }
-free_bytes() { df -Pk -- "$1" 2>/dev/null | awk 'NR==2{printf "%d", $4*1024}'; }
+free_bytes() {   # $1 dir -> bytes free there (0 = unknown)
+  df -Pk -- "$1" 2>/dev/null | awk 'NR==2 && $4 ~ /^[0-9]+$/ { printf "%.0f", $4 * 1024; f = 1 } END { if (!f) printf "0" }'
+}
 
 frames_prepare() {   # FRAME_* settings -> FR_EXT, FR_ARGS (encoder), FR_VF (filters)
   local vf=""
@@ -5118,6 +5162,7 @@ tools_menu() {
     echo "12) Speed lab (preset race, CPU test, heat test)"
     echo "13) Remove logo / watermark (finds it by itself)"
     echo "14) Steady / follow a frame (screen, phone, paper)"
+    echo "15) Enhance quality (pictures & videos: clean, enlarge, sharpen)"
     echo " b) back"
     read -r -p "> " c || exit 0
     case $c in
@@ -5135,6 +5180,7 @@ tools_menu() {
       12) race_menu;;
       13) tool_on_queue logo_tool_one "Remove logo"; pause;;
       14) tool_on_queue fs_tool_one "Frame stabilizer"; pause;;
+      15) tool_on_queue enh_tool_one "Enhance"; pause;;
       b|B|"") return;;
     esac
   done
@@ -5192,6 +5238,7 @@ main_menu() {
     echo " f) Extract frames (time range -> new folder)"
     echo " l) Remove logo / watermark (finds it by itself)"
     echo " k) Steady / follow a frame (screen, phone, paper)"
+    echo " e) Enhance quality (pictures & videos: clean, enlarge, sharpen)"
     echo " t) Speed lab & AUTO-TUNE (fastest settings for this phone)"
     echo " w) W6W vault (encrypted .w6w: video, pictures, text, audio ...)"
     echo " r) Results & compare (last batch)"
@@ -5211,6 +5258,7 @@ main_menu() {
       f|F) frames_flow; pause;;
       l|L) tool_on_queue logo_tool_one "Remove logo"; pause;;
       k|K) tool_on_queue fs_tool_one "Frame stabilizer"; pause;;
+      e|E) tool_on_queue enh_tool_one "Enhance"; pause;;
       t|T) race_menu;;
       w|W) w6w_menu;;
       r|R) results_menu;;
@@ -5326,6 +5374,29 @@ Logo remover (finds fixed logos / watermarks by itself and paints them out):
   -y with --delogo       no questions: whatever is found is removed. Without -y vc shows the
                          places it found and asks first.
 
+Enhancer (pictures and videos: it LOOKS at the material first and fixes only what it needs):
+  --enhance FILE ...     measures noise, block artefacts, softness, brightness and colour, then builds:
+                         deblock -> denoise -> deband -> enlarge (lanczos) -> detail (CAS + clarity) -> tone/colour -> grain.
+                         Clean material is left alone. Small material (video up to 540p, pictures under ~1 MP) is enlarged 2x.
+  --enhance-preset P     auto (default) | restore (old / compressed: stronger) | upscale (2x + sharp) | crisp | clean (only noise + blocks)
+  --enhance-level N      1 gentle | 2 normal (default) | 3 strong
+  --enhance-scale S      auto | none | 2x | 3x | 4x | 1080p | 2160p | 1920x1080
+  --enhance-denoise D / --enhance-deblock D    auto | off | 1 | 2 | 3
+  --enhance-sharpen X    auto | off | 0.1 - 0.85          --enhance-color auto|on|off    --enhance-grain auto|on|off
+  --enhance-fps N        frame-rate interpolation to N fps (slow)       --enhance-format same|png|jpg|webp   (pictures)
+  --enhance-analyze      only show what was measured and what would be done
+  --enhance-engine E     auto | classic | ai   -  an AI upscaler is used when installed (realesrgan-ncnn-vulkan, realsr-ncnn-vulkan,
+                         waifu2x-ncnn-vulkan) or given with  --enhance-ai-cmd "mytool -i {indir} -o {outdir} -s {scale}"
+  The result keeps the quality: x264 CRF 15 (videos), JPEG quality 1 / PNG (pictures), audio copied.
+
+AI mode (Real-ESRGAN, open source; downloads and builds itself the first time, runs on the phone's CPU):
+  --enhance-preset ai    enlarge with AI (2x by default; --enhance-scale 4x for more). Pictures up to ~2.5 MP; videos are done picture by picture
+                         (vc measures one picture first and tells you how long it will take)
+  --ai-model M           lite (default: 2.4 MB, fast)  |  standard (33 MB, best quality, ~15x slower)  |  art (9 MB, drawings / anime)
+  --ai-install           download + build the engine and the model now      --ai-status   what is installed
+  --ai-tile N            tile size (default 128; lower it when memory is short)     --ai-threads N     (default: the fast cores)
+  --enhance-ai-limit MIN refuse AI jobs that would take longer than MIN minutes (default 180)
+
 Frame stabilizer (finds a screen / phone / sheet of paper / picture frame in the picture, follows it in EVERY
 picture with sub-pixel edge tracking, and steadies it):
   --frame-stab MODE FILE ...   MODE =
@@ -5350,7 +5421,7 @@ Other commands:
   vc --setup [GROUP]  install everything the features need (ffmpeg, openssl, xz, tar, gpac ...);
                       GROUP = all (default) | core | w6w | perf | repair | extras
   vc --doctor     show which tools are installed (and offer to install the missing ones)
-  vc --selftest [full]   automatic self-test on this phone: compress, containers, frames, repair, .w6w ...
+  vc --selftest [full|ai]   automatic self-test on this phone: compress, containers, frames, repair, .w6w ...
   vc --install    install this script as the 'vc' command
   vc --version
 
@@ -5377,6 +5448,9 @@ Examples:
   vc --delogo --logo-box 1500:40:360:120 -y clip.mp4   # logo at x=1500 y=40, 360x120 px
   vc --delogo --logo-mode moving clip.mp4     # a watermark that hops between corners
   vc --frame-stab crop tv_clip.mp4            # only the TV screen, straightened and still
+  vc --enhance old_clip.mp4                   # look, then clean / enlarge / sharpen as needed
+  vc --enhance --enhance-preset restore --enhance-scale 2x photo.jpg
+  vc --enhance --enhance-preset ai photo.jpg            # Real-ESRGAN (installs itself the first time)
   vc --frame-stab lock --frame-bg alpha phone.mp4   # phone screen locked, transparent around it (WebM)
   vc --frame-stab isolate --frame-corners "20%,15% 80%,15% 80%,85% 20%,85%" clip.mp4
   vc --w6w pack trip.w6w movie.mp4 movie.srt cover.jpg notes.txt   # one encrypted file
@@ -5411,7 +5485,7 @@ on_int() {
 }
 
 # ======================================================================= .W6W VAULT
-W6W_REQUIRED=(w6w_hex_rand w6w_hex2bin w6w_field w6w_enc w6w_dec w6w_is w6w_fp w6w_device_key w6w_read_secret
+W6W_REQUIRED=(w6w_pbkdf2 w6w_has_saltlen w6w_hex_rand w6w_hex2bin w6w_field w6w_enc w6w_dec w6w_is w6w_fp w6w_device_key w6w_read_secret
   w6w_secret_for w6w_derive w6w_unlock w6w_stream w6w_detect w6w_pack w6w_load w6w_take w6w_restore
   w6w_extract w6w_convert w6w_play w6w_verify_pack)
 # A .w6w file is ONE encrypted container that can hold anything: videos, pictures, audio,
@@ -5422,13 +5496,14 @@ W6W_REQUIRED=(w6w_hex_rand w6w_hex2bin w6w_field w6w_enc w6w_dec w6w_is w6w_fp w
 #   file layout (v1)          bytes
 #     "W6W1"                  0-3    magic
 #     mode  'D' | 'P'         4      D = this phone's device key, P = password
-#     flags + reserved        5-7    byte 5: 0 = PBKDF2 200000 rounds, 1 = 600000 rounds (password mode)
-#     salt                    8-15   8 random bytes (PBKDF2)
-#     iv                      16-31  16 random bytes (AES-CBC)
-#     ciphertext              32-... AES-256-CBC( tar( W6W.MANIFEST, e001, e002 ... ) )
+#     flags + reserved        5-7    byte 5: 2 = 16-byte salt, 200000 rounds ; 3 = 16-byte salt, 600000 rounds (password)
+#                                            0 / 1 = old files (before 3.8.1): 8-byte salt, 200000 / 600000 rounds
+#     salt                    8-23   16 random bytes (PBKDF2)        (old files: 8-15)
+#     iv                      24-39  16 random bytes (AES-CBC)       (old files: 16-31)
+#     ciphertext              40-... AES-256-CBC( tar( W6W.MANIFEST, e001, e002 ... ) )   (old files: from 32)
 #     HMAC-SHA256             last 32 bytes, over everything before it (encrypt-then-MAC)
 #   keys: PBKDF2-HMAC-SHA256 (600000 rounds in password mode, 200000 for older files); separate keys for encryption and MAC.
-W6W_ITER=200000
+W6W_ITER=200000; W6W_OFF=40
 W6W_SQUEEZE=0; W6W_PWMODE=0; W6W_TO=""; W6W_COMMENT=""; W6W_SECRET=""; W6W_MAC_SECRET=""
 W6W_KEY=""; W6W_IV=""; W6W_MK=""; W6W_DEVKEY=""; W6W_PASSWORD=${W6W_PASSWORD:-}; LAST_OUT=""
 W_CREATED=""; W_COMMENT_TXT=""; W_N=0; WD_KIND=""; WD_EXT=""; WD_DETAIL=""; WD_DUR=""
@@ -5497,39 +5572,58 @@ w6w_secret_for() {   # $1 mode D|P  $2 "confirm" (ask twice when creating) -> W6
     *) err "Unknown W6W mode '$1'."; return 1;;
   esac
 }
-w6w_derive() {   # $1 salt-hex  [$2 PBKDF2 rounds] -> W6W_KEY (encryption) and W6W_MK (MAC), both hex
-  local out it=${2:-$W6W_ITER}
-  export W6W_SECRET W6W_MAC_SECRET="mac:$W6W_SECRET"
-  out=$(openssl enc -aes-256-cbc -pbkdf2 -iter "$it" -md sha256 -S "$1" -pass env:W6W_SECRET -P 2>/dev/null) || return 1
-  W6W_KEY=$(sed -n 's/^key=//p' <<<"$out")
-  out=$(openssl enc -aes-256-cbc -pbkdf2 -iter "$it" -md sha256 -S "$1" -pass env:W6W_MAC_SECRET -P 2>/dev/null) || return 1
-  W6W_MK=$(sed -n 's/^key=//p' <<<"$out")
-  [[ ${#W6W_KEY} -eq 64 && ${#W6W_MK} -eq 64 ]]
+w6w_has_saltlen() {   # 0 = "openssl enc -saltlen" (3.2+) exists AND gives the right key (known-answer test)
+  local k
+  k=$(W6W_KAT=vc-kat openssl enc -aes-256-cbc -pbkdf2 -saltlen 16 -iter 1000 -md sha256 -S 000102030405060708090a0b0c0d0e0f -pass env:W6W_KAT -P 2>/dev/null | sed -n 's/^key=//p')
+  [[ ${k,,} == 2a980acda75738891f509c1644d383d2f6fef4d771829099cf0019dffdab8800 ]]
 }
-w6w_unlock() {   # $1 file  [$2 noverify] -> W6W_KEY W6W_IV W6W_MK ; verifies the MAC (wrong key / damaged file) unless noverify
-  local f=$1 mode sz mac want salt fl it
+w6w_pbkdf2() {   # $1 NAME of the variable that holds the secret  $2 salt (16 or 32 hex digits)  $3 rounds -> 64 hex digits
+  local k hp
+  if (( ${#2} == 16 )); then       # old files
+    k=$(openssl enc -aes-256-cbc -pbkdf2 -iter "$3" -md sha256 -S "$2" -pass "env:$1" -P 2>/dev/null | sed -n 's/^key=//p')
+  elif w6w_has_saltlen; then
+    k=$(openssl enc -aes-256-cbc -pbkdf2 -saltlen 16 -iter "$3" -md sha256 -S "$2" -pass "env:$1" -P 2>/dev/null | sed -n 's/^key=//p')
+  else                             # openssl 3.0 / 3.1: the same PBKDF2 through "openssl kdf" (the secret is on its command line for that moment)
+    hp=$(printf '%s' "${!1}" | od -An -v -tx1 | tr -d ' \n')
+    k=$(openssl kdf -keylen 32 -kdfopt digest:SHA2-256 -kdfopt "hexpass:$hp" -kdfopt "hexsalt:$2" -kdfopt "iter:$3" PBKDF2 2>/dev/null | tr -d ': \r\n')
+  fi
+  [[ ${#k} -eq 64 ]] && printf '%s' "$k"
+}
+w6w_derive() {   # $1 salt-hex  [$2 PBKDF2 rounds] -> W6W_KEY (encryption) and W6W_MK (MAC), both hex
+  local it=${2:-$W6W_ITER} rc=0
+  export W6W_SECRET W6W_MAC_SECRET="mac:$W6W_SECRET"
+  W6W_KEY=$(w6w_pbkdf2 W6W_SECRET "$1" "$it") || rc=1
+  W6W_MK=$(w6w_pbkdf2 W6W_MAC_SECRET "$1" "$it") || rc=1
+  export -n W6W_SECRET W6W_MAC_SECRET      # do not hand the secret to later programs
+  return $rc
+}
+w6w_unlock() {   # $1 file -> W6W_KEY W6W_IV W6W_MK W6W_OFF ; ALWAYS verifies the MAC (wrong key / damaged or changed file)
+  local f=$1 mode sz mac want salt fl it sl
   w6w_have_tools || return 1
   w6w_is "$f" || { err "Not a .w6w file: $f"; return 1; }
   mode=$(head -c 5 -- "$f" | tail -c 1)
   fl=$(w6w_field "$f" 5 1)
-  case $fl in 00) it=200000;; 01) it=600000;; *) err "This .w6w was made by a newer vc (format flag $fl) - update vc."; return 1;; esac
+  case $fl in
+    00) it=200000; sl=8;;  01) it=600000; sl=8;;
+    02) it=200000; sl=16;; 03) it=600000; sl=16;;
+    *) err "This .w6w was made by a newer vc (format flag $fl) - update vc."; return 1;;
+  esac
   w6w_secret_for "$mode" || return 1
-  salt=$(w6w_field "$f" 8 8); W6W_IV=$(w6w_field "$f" 16 16)
-  [[ ${#salt} -eq 16 && ${#W6W_IV} -eq 32 ]] || { err "The .w6w header is damaged."; return 1; }
+  W6W_OFF=$(( 24 + sl ))
+  salt=$(w6w_field "$f" 8 "$sl"); W6W_IV=$(w6w_field "$f" $(( 8 + sl )) 16)
+  [[ ${#salt} -eq $(( sl * 2 )) && ${#W6W_IV} -eq 32 ]] || { err "The .w6w header is damaged."; return 1; }
+  sz=$(stat -c %s -- "$f"); (( sz >= W6W_OFF + 48 )) || { err "File is too short / damaged."; return 1; }
   w6w_derive "$salt" "$it" || { err "Key derivation failed (is openssl working?)."; return 1; }
-  if [[ ${2:-} != noverify ]]; then
-    sz=$(stat -c %s -- "$f"); (( sz > 80 )) || { err "File is too short / damaged."; return 1; }
-    mac=$(head -c -32 -- "$f" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$W6W_MK" -binary | od -An -v -tx1 | tr -d ' \n')
-    want=$(w6w_field "$f" $(( sz - 32 )) 32)
-    if [[ $mac != "$want" ]]; then
-      err "Cannot open: wrong key/password, or the file was changed or damaged."
-      [[ $mode == P ]] && W6W_PASSWORD=""
-      return 1
-    fi
+  mac=$(head -c -32 -- "$f" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$W6W_MK" -binary | od -An -v -tx1 | tr -d ' \n')
+  want=$(w6w_field "$f" $(( sz - 32 )) 32)
+  if [[ $mac != "$want" ]]; then
+    err "Cannot open: wrong key/password, or the file was changed or damaged."
+    [[ $mode == P ]] && W6W_PASSWORD=""
+    return 1
   fi
   return 0
 }
-w6w_stream() { tail -c +33 -- "$1" | head -c -32 | openssl enc -d -aes-256-cbc -K "$W6W_KEY" -iv "$W6W_IV"; }
+w6w_stream() { tail -c +$(( W6W_OFF + 1 )) -- "$1" | head -c -32 | openssl enc -d -aes-256-cbc -K "$W6W_KEY" -iv "$W6W_IV"; }
 
 # ---------------------------------------------------------------- what is this file?
 w6w_detect() {   # $1 file -> WD_KIND WD_EXT WD_DETAIL WD_DUR
@@ -5684,6 +5778,7 @@ w6w_pack() {   # $1 output .w6w  then files/folders   (uses W6W_PWMODE, W6W_SQUE
     if [[ $src != "$f" ]]; then   # squeezed: the stored name/extension follows the new file
       name="${name%.*}.${src##*.}"; ext=${src##*.}
     fi
+    ext=${ext//[^A-Za-z0-9_+-]/}; ext=${ext:0:16}
     ek[n]=$kind; ee[n]=${ext:-none}; es[n]=$stored; ez[n]=$size; ed[n]=$dur; et[n]=$mt; ep[n]=$(w6w_enc "$WD_DETAIL"); en[n]=$(w6w_enc "$name"); eg[n]=${name%.*}
     ef[n]=0
   done
@@ -5709,11 +5804,11 @@ w6w_pack() {   # $1 output .w6w  then files/folders   (uses W6W_PWMODE, W6W_SQUE
   } > "$man"
   for (( i = 1; i <= n; i++ )); do fl+=("e$(printf '%03d' "$i")"); done
   info "Encrypting $n item(s) ..."
-  local salt iv mac flag=0 iters=$W6W_ITER
+  local salt iv mac flag=2 iters=$W6W_ITER
   local -a ps=()
-  [[ $mode == P ]] && { flag=1; iters=600000; }
-  salt=$(w6w_hex_rand 8); iv=$(w6w_hex_rand 16)
-  if [[ ${#salt} -ne 16 || ${#iv} -ne 32 ]]; then err "Could not get random bytes (/dev/urandom)."; rm -rf -- "$wd"; return 1; fi
+  [[ $mode == P ]] && { flag=3; iters=600000; }
+  salt=$(w6w_hex_rand 16); iv=$(w6w_hex_rand 16)
+  if [[ ${#salt} -ne 32 || ${#iv} -ne 32 ]]; then err "Could not get random bytes (/dev/urandom)."; rm -rf -- "$wd"; return 1; fi
   w6w_derive "$salt" "$iters" || { err "Key derivation failed."; rm -rf -- "$wd"; return 1; }
   mkdir -p -- "$(dirname -- "$out")"
   {
@@ -5748,15 +5843,23 @@ w6w_load() {   # $1 file (already unlocked) -> W_* arrays
   man=$(w6w_stream "$1" 2>/dev/null | tar -xOf - W6W.MANIFEST --occurrence=1 2>/dev/null)
   [[ $man == W6W-MANIFEST* ]] || { err "Cannot read the contents (wrong key, or damaged file)."; return 1; }
   W_KIND=(); W_EXT=(); W_STORED=(); W_SIZE=(); W_DUR=(); W_FOR=(); W_MT=(); W_DETAIL=(); W_NAME=(); W_N=0; W_CREATED=""; W_COMMENT_TXT=""
+  # The manifest is DATA FROM A FILE (maybe someone else's). Numbers end up in bash arithmetic, which would RUN a text like
+  # a[$(command)] - so every field is checked before it is used, and control characters are removed from the texts.
   while IFS= read -r line; do
     case $line in
-      created=*) W_CREATED=${line#created=};;
-      comment=*) W_COMMENT_TXT=$(w6w_dec "${line#comment=}");;
+      created=*) W_CREATED=${line#created=}; W_CREATED=${W_CREATED//[^0-9A-Za-z:._-]/};;
+      comment=*) W_COMMENT_TXT=$(w6w_dec "${line#comment=}"); W_COMMENT_TXT=${W_COMMENT_TXT//[[:cntrl:]]/};;
       E\|*)
         IFS='|' read -ra P <<<"$line"
-        i=${P[1]}
-        W_KIND[i]=${P[2]}; W_EXT[i]=${P[3]}; W_STORED[i]=${P[4]}; W_SIZE[i]=${P[5]}; W_DUR[i]=${P[6]}
-        W_FOR[i]=${P[7]}; W_MT[i]=${P[8]}; W_DETAIL[i]=$(w6w_dec "${P[9]}"); W_NAME[i]=$(w6w_dec "${P[10]}")
+        i=${P[1]-}
+        [[ $i =~ ^[1-9][0-9]{0,4}$ && ${P[2]-} =~ ^(video|image|audio|subtitle|text|script|document|archive|other)$ \
+           && ${P[4]-} =~ ^(raw|xz)$ && ${P[5]-} =~ ^[0-9]{1,15}$ && ${P[6]-} =~ ^([0-9]{1,12}(\.[0-9]{1,9})?)?$ \
+           && ${P[7]-} =~ ^(0|[1-9][0-9]{0,4})$ && ${P[8]-} =~ ^-?[0-9]{1,15}$ ]] \
+          || { err "The list of contents is damaged or has been tampered with - refusing to open this file."; W_N=0; return 1; }
+        W_KIND[i]=${P[2]}; W_EXT[i]=${P[3]//[^A-Za-z0-9_+-]/}; W_STORED[i]=${P[4]}; W_SIZE[i]=${P[5]}; W_DUR[i]=${P[6]}
+        W_FOR[i]=${P[7]}; W_MT[i]=${P[8]}
+        W_DETAIL[i]=$(w6w_dec "${P[9]-}"); W_DETAIL[i]=${W_DETAIL[i]//[[:cntrl:]]/}
+        W_NAME[i]=$(w6w_dec "${P[10]-}");  W_NAME[i]=${W_NAME[i]//[[:cntrl:]]/}
         (( i > W_N )) && W_N=$i;;
     esac
   done <<<"$man"
@@ -6083,7 +6186,7 @@ w6w_cli() {   # vc --w6w  pack|info|extract|convert|play|key|list ...
     pack)    (( $# >= 2 )) || { err "Usage: vc --w6w pack OUT.w6w FILE|FOLDER ... [--squeeze] [--password] [--comment TEXT]"; return 1; }
              w6w_pack "$@";;
     info|ls) f=${1:-}; [[ -f $f ]] || { err "Usage: vc --w6w info FILE.w6w"; return 1; }
-             w6w_unlock "$f" noverify || return 1; w6w_load "$f" || return 1; w6w_show "$f";;
+             w6w_unlock "$f" || return 1; w6w_load "$f" || return 1; w6w_show "$f";;
     verify)  f=${1:-}; [[ -f $f ]] || { err "Usage: vc --w6w verify FILE.w6w"; return 1; }
              w6w_unlock "$f" && ok "Integrity OK - key accepted, nothing was changed.";;
     extract) f=${1:-}; [[ -f $f ]] || { err "Usage: vc --w6w extract FILE.w6w [-o DIR] [N ...]"; return 1; }
@@ -6279,9 +6382,9 @@ logo_detect_core() {   # $1 tag $2 wd $3 raw (an ODD number of yuv444p frames) $
     -filter_complex "$fg" -map "[ee]" -frames:v 1 -f rawvideo -pix_fmt gray "$wd/$tag.e" 2>>"$LOG" || return 2
   [[ $(fsize "$wd/$tag.e") -eq $(( aw * ah )) ]] || return 2
   # the threshold follows THIS video's own noise level (smooth picture -> sensitive, noisy / detailed -> strict)
-  T=$(od -An -v -tu1 -w"$aw" "$wd/$tag.e" | awk -v S="$LOGO_SENS" '
+  T=$(od -An -v -tu1 -w"$aw" "$wd/$tag.e" | awk -v S="$LOGO_SENS" -v PCT="${LG_PCT:-0.95}" '
     { for (i = 1; i <= NF; i++) { h[$i + 0]++; n++ } }
-    END { c = 0; p = 0; for (v = 0; v <= 255; v++) { c += h[v]; if (c >= 0.95 * n) { p = v; break } }
+    END { c = 0; p = 0; for (v = 0; v <= 255; v++) { c += h[v]; if (c >= PCT * n) { p = v; break } }
           t = 2 * p + 25; if (S == "low") t *= 1.3; else if (S == "high") t *= 0.75
           if (t < 50) t = 50; if (t > 240) t = 240; printf "%d", t }')
   [[ $T =~ ^[0-9]+$ ]] || T=170
@@ -6338,20 +6441,293 @@ logo_detect_fixed() {   # $1 src $2 wd -> instances ; rc 0 found, 1 none, 2 erro
     logo_add "$MP_X" "$MP_Y" "$MP_W" "$MP_H" shape "$wd/f.pgm" "" "$wd/f.e" "${DT_X0[i]} ${DT_Y0[i]} ${DT_X1[i]} ${DT_Y1[i]} $AW $AH"
   done
   rm -f -- "$wd/s.raw"
+  LG_SRCVID=$src; LG_GAPS=0; LG_NOREF=""
   if (( LOGO_AUTOREFINE )); then       # tighten every box / outline at (nearly) full resolution
     info "  Sharpening the outline of $LG_N logo(s) at full resolution ..."
     for (( i = 0; i < LG_N; i++ )); do logo_autorefine "$i" "$src"; done
   fi
+  logo_check_start "$src"          # after the sharpening: the search then uses the tight outline
   return 0
 }
 
+# ------------------------------------------------------------ the same logo somewhere else (3.8.2)
+# The window scan judges every picture as a whole, so a logo can be missed where the scene around it is busy or bright - typically
+# the first seconds, before it hops to the place where it is found. Its outline is known by then: look for THAT outline in every
+# stretch of time in which no logo is on.
+logo_match_awk() {
+  cat <<'MATCH_AWK'
+# match.awk - where else is this logo? template = the box of a found logo inside its edge picture; search = another edge picture.
+#   files (od -An -v -tu1 -w AW): 1st the template picture, 2nd the search picture.  -v AW AH X0 Y0 X1 Y1 (box, inclusive)
+#   output: "x y score" (top-left of the best place, -1..1)
+function down(P, W, D, w, h, F,    x, y, i, j, s) { for (y = 0; y < h; y++) for (x = 0; x < w; x++) { s = 0; for (j = 0; j < F; j++) for (i = 0; i < F; i++) s += P[(y * F + j) * W + x * F + i]; D[y * w + x] = s / (F * F) } }
+function ncc(S, W, ox, oy, n, TO, TV, tm, tn,    k, v, s, ss, st, vs) {
+  s = 0; ss = 0; st = 0
+  for (k = 0; k < n; k++) { v = S[(oy + int(TO[k] / 4096)) * W + ox + TO[k] % 4096]; s += v; ss += v * v; st += v * TV[k] }
+  vs = ss - s * s / n
+  if (vs <= 0) return 0
+  return (st - tm * s) / sqrt(vs * tn)
+}
+function tmpl(P, W, x0, y0, tw, th, TO, TV,    x, y, n, s, k) {
+  n = 0; s = 0
+  for (y = 0; y < th; y++) for (x = 0; x < tw; x++) { TO[n] = y * 4096 + x; TV[n] = P[(y0 + y) * W + x0 + x]; s += TV[n]; n++ }
+  TM = s / n; TN = 0; for (k = 0; k < n; k++) TN += (TV[k] - TM) ^ 2
+  return n
+}
+{ r = NR - 1; if (r < AH) for (x = 0; x < AW; x++) T[r * AW + x] = $(x + 1) + 0; else for (x = 0; x < AW; x++) S[(r - AH) * AW + x] = $(x + 1) + 0 }
+END {
+  x0 = X0 - 2; y0 = Y0 - 2; x1 = X1 + 2; y1 = Y1 + 2
+  if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > AW - 1) x1 = AW - 1; if (y1 > AH - 1) y1 = AH - 1
+  tw = x1 - x0 + 1; th = y1 - y0 + 1
+  F = int((tw < th ? tw : th) / 7); if (F > 4) F = 4; if (F < 1) F = 1
+  # ---- coarse search on shrunk pictures
+  # the searched picture gets an empty border: the box may stick out a little when the logo sits close to the edge of the video
+  G = int(tw / 6) + 1; SW = AW + 2 * G; SH = AH + 2 * G
+  for (i = 0; i < SW * SH; i++) Z[i] = 0
+  for (y = 0; y < AH; y++) for (x = 0; x < AW; x++) Z[(y + G) * SW + x + G] = S[y * AW + x]
+  tdw = int(AW / F); down(T, AW, TD, tdw, int(AH / F), F)
+  w = int(SW / F); h = int(SH / F); down(Z, SW, SD, w, h, F)
+  cw = int(tw / F); ch = int(th / F); n = tmpl(TD, tdw, int(x0 / F), int(y0 / F), cw, ch, TO, TV)
+  if (TN <= 0) { print "0 0 0"; exit }
+  K = 0
+  for (y = 0; y + ch <= h; y++) for (x = 0; x + cw <= w; x++) {
+    c = ncc(SD, w, x, y, n, TO, TV, TM, TN)
+    if (K >= 8 && c <= BC[7]) continue
+    # keep the 8 best places that are not on top of each other
+    hit = -1; for (k = 0; k < K; k++) if ((BX[k] - x) ^ 2 < (cw / 2) ^ 2 && (BY[k] - y) ^ 2 < (ch / 2) ^ 2) { hit = k; break }
+    if (hit >= 0) { if (c <= BC[hit]) continue; k = hit } else { k = (K < 8 ? K++ : 7) }
+    while (k > 0 && BC[k - 1] < c) { BC[k] = BC[k - 1]; BX[k] = BX[k - 1]; BY[k] = BY[k - 1]; k-- }
+    BC[k] = c; BX[k] = x; BY[k] = y
+  }
+  # ---- fine search around the best coarse places
+  n = tmpl(T, AW, x0, y0, tw, th, UO, UV); um = TM; un = TN; best = -2
+  for (k = 0; k < K; k++) for (dy = -F; dy <= F; dy++) for (dx = -F; dx <= F; dx++) {
+    x = BX[k] * F + dx; y = BY[k] * F + dy; if (x < 0 || y < 0 || x + tw > SW || y + th > SH) continue
+    c = ncc(Z, SW, x, y, n, UO, UV, um, un)
+    if (c > best) { best = c; bx = x; by = y }
+  }
+  printf "%d %d %.3f\n", bx - G + (X0 - x0), by - G + (Y0 - y0), best
+}
+MATCH_AWK
+}
+TPL_E=(); TPL_B=(); TPL_M=()
+logo_template() {   # $1 src $2 logo index [$3 times to look at, default: the logo's own] : a clean outline of that logo and a tight box -> TPL_*
+  local src=$1 i=$2 spec=${3-${LG_T[$2]}} x0 y0 x1 y1 aw ah k mx=0 ux0=999999 uy0=999999 ux1=-1 uy1=-1 cx cy
+  local -a hit=()
+  read -r x0 y0 x1 y1 aw ah <<<"${LG_AB[i]}"
+  [[ -n $ah ]] || return 1
+  # the pieces are chosen by the logo's box as it is NOW (it may have been tightened since the first scan)
+  x0=$(( LG_BX[i] * aw / LG_FW )); y0=$(( LG_BY[i] * ah / LG_FH )); x1=$(( (LG_BX[i] + LG_BW[i]) * aw / LG_FW )); y1=$(( (LG_BY[i] + LG_BH[i]) * ah / LG_FH ))
+  TPL_E[i]=${LG_EF[i]}; TPL_B[i]=${LG_AB[i]}; TPL_M[i]=${LG_SRC[i]}
+  logo_adims
+  (( AW == aw && AH == ah )) || return 0
+  logo_sample_at "$src" "$LGD/t.raw" "$AW" "$AH" "" < <(logo_times 21 "$spec")
+  (( LG_GOT >= 9 )) || return 0
+  logo_odd "$LGD/t.raw" "$AW" "$AH"
+  logo_detect_core "t$i" "$LGD" "$LGD/t.raw" "$LG_GOT" "$AW" "$AH" 1 8
+  rm -f -- "$LGD/t.raw"
+  [[ -s $LGD/t$i.e ]] || return 0
+  TPL_E[i]=$LGD/t$i.e
+  for (( k = 0; k < DT_N; k++ )); do        # the pieces whose middle lies inside the logo's box
+    cx=$(( (DT_X0[k] + DT_X1[k]) / 2 )); cy=$(( (DT_Y0[k] + DT_Y1[k]) / 2 ))
+    (( cx >= x0 - 4 && cx <= x1 + 4 && cy >= y0 - 4 && cy <= y1 + 4 )) || continue
+    hit+=("$k"); (( DT_C[k] > mx )) && mx=${DT_C[k]}
+  done
+  for k in "${hit[@]}"; do
+    (( DT_C[k] * 100 >= mx * 15 )) || continue
+    (( DT_X0[k] < ux0 )) && ux0=${DT_X0[k]}; (( DT_Y0[k] < uy0 )) && uy0=${DT_Y0[k]}
+    (( DT_X1[k] > ux1 )) && ux1=${DT_X1[k]}; (( DT_Y1[k] > uy1 )) && uy1=${DT_Y1[k]}
+  done
+  (( ux1 > ux0 && uy1 > uy0 )) || return 0
+  TPL_B[i]="$ux0 $uy0 $ux1 $uy1 $aw $ah"
+  [[ -s $LGD/t$i.pgm ]] && TPL_M[i]=$LGD/t$i.pgm
+  return 0
+}
+logo_match() {   # $1 logo index (the template)  $2 edge picture to search -> "x y score" (analysis coordinates of the box's top-left)
+  local x0 y0 x1 y1 aw ah
+  read -r x0 y0 x1 y1 aw ah <<<"${TPL_B[$1]}"
+  [[ -s ${TPL_E[$1]} && -s $2 && -n $ah ]] || return 1
+  [[ -s $LGD/match.awk ]] || logo_match_awk > "$LGD/match.awk"
+  { od -An -v -tu1 -w"$aw" "${TPL_E[$1]}"; od -An -v -tu1 -w"$aw" "$2"; } | awk -v AW="$aw" -v AH="$ah" -v X0="$x0" -v Y0="$y0" -v X1="$x1" -v Y1="$y1" -f "$LGD/match.awk"
+}
+logo_edges_of() {   # $1 src $2 tag $3 start $4 end -> $LGD/$2.e = edge picture of the median of that stretch
+  logo_adims
+  logo_sample_at "$1" "$LGD/$2.raw" "$AW" "$AH" "" < <(logo_times 11 "$3-$4")
+  (( LG_GOT >= 5 )) || return 1
+  logo_odd "$LGD/$2.raw" "$AW" "$AH"
+  logo_detect_core "$2" "$LGD" "$LGD/$2.raw" "$LG_GOT" "$AW" "$AH" 1 4
+  rm -f -- "$LGD/$2.raw" "$LGD/$2.pgm"
+  [[ -s $LGD/$2.e ]]
+}
+logo_spec_join() {   # "a-b,c-d,..." -> sorted, touching spans joined
+  awk -v s="$1" 'BEGIN{ n = split(s, e, ",")
+    for (i = 1; i <= n; i++) { split(e[i], p, "-"); S[i] = p[1] + 0; T[i] = p[2] + 0 }
+    for (i = 2; i <= n; i++) { a = S[i]; b = T[i]; for (j = i - 1; j >= 1 && S[j] > a; j--) { S[j + 1] = S[j]; T[j + 1] = T[j] } S[j + 1] = a; T[j + 1] = b }
+    o = 0; for (i = 1; i <= n; i++) { if (o && S[i] <= T[o] + 0.5) { if (T[i] > T[o]) T[o] = T[i] } else { o++; S[o] = S[i]; T[o] = T[i] } }
+    for (i = 1; i <= o; i++) printf "%s%.2f-%.2f", (i > 1 ? "," : ""), S[i], T[i] }'
+}
+logo_gaps() {   # stretches of the range in which none of the timed logos is on -> lines "start end"
+  local i all=""
+  for (( i = 0; i < LG_N; i++ )); do [[ -n ${LG_T[i]} ]] && all+="${all:+,}${LG_T[i]}"; done
+  [[ -n $all ]] || return 0
+  awk -v s="$(logo_spec_join "$all")" -v a="$LG_FROM" -v b="$LG_TO" 'BEGIN{ n = split(s, e, ","); c = a
+    for (i = 1; i <= n; i++) { split(e[i], p, "-"); if (p[1] - c > 0.4) printf "%.3f %.3f\n", c, p[1]; if (p[2] + 0 > c) c = p[2] + 0 }
+    if (b - c > 0.4) printf "%.3f %.3f\n", c, b }'
+}
+logo_shift_mask() {   # $1 mask (P2) $2 dx $3 dy (analysis pixels) $4 out $5 "x0 y0 x1 y1" (what belongs to the logo)
+  local bx0 by0 bx1 by1
+  read -r bx0 by0 bx1 by1 <<<"$5"
+  awk -v dx="$2" -v dy="$3" -v X0="$(( bx0 - 2 ))" -v Y0="$(( by0 - 2 ))" -v X1="$(( bx1 + 2 ))" -v Y1="$(( by1 + 2 ))" 'NR == 1 { print; next } NR == 2 { w = $1; h = $2; print; next } NR == 3 { print; next }
+    { for (i = 1; i <= NF; i++) v[n++] = $i }
+    END { for (y = 0; y < h; y++) { l = ""; for (x = 0; x < w; x++) { sx = x - dx; sy = y - dy; l = l ((sx >= 0 && sy >= 0 && sx < w && sy < h && sx >= X0 && sx <= X1 && sy >= Y0 && sy <= Y1) ? v[sy * w + sx] : 0) " " } print l } }' "$1" > "$4"
+  [[ -s $4 ]]
+}
+logo_snap() {   # $1 src $2 logo index : the match was only partial (mirrored / different layout) - take EVERY piece of outline next to it
+  local LG_PCT=0.70      # a small cut-out is mostly logo: the noise level is read lower in the ranking
+  local src=$1 i=$2 fw=$LG_FW fh=$LG_FH ex ey rx ry x2 y2 rw rh AW AH sv=$LOGO_SENS bx0 by0 bx1 by1 ux0 uy0 ux1 uy1 k n=1 g mw mh nx0 ny0 nx1 ny1
+  local -a used=()
+  ex=$(( LG_BW[i] * 6 / 10 )); ey=$(( LG_BH[i] * 8 / 10 )); (( ex < 32 )) && ex=32; (( ey < 24 )) && ey=24
+  rx=$(( LG_BX[i] - ex )); ry=$(( LG_BY[i] - ey )); x2=$(( LG_BX[i] + LG_BW[i] + ex )); y2=$(( LG_BY[i] + LG_BH[i] + ey ))
+  (( rx < 0 )) && rx=0; (( ry < 0 )) && ry=0; (( x2 > fw )) && x2=$fw; (( y2 > fh )) && y2=$fh
+  rx=$(( rx / 2 * 2 )); ry=$(( ry / 2 * 2 )); rw=$(( (x2 - rx) / 2 * 2 )); rh=$(( (y2 - ry) / 2 * 2 ))
+  (( rw >= 32 && rh >= 32 )) || return 1
+  AW=$rw; (( AW > 480 )) && AW=480; AH=$(( (rh * AW + rw / 2) / rw )); (( AW % 2 )) && AW=$(( AW - 1 )); (( AH % 2 )) && AH=$(( AH + 1 ))
+  logo_sample_at "$src" "$LGD/sn.raw" "$AW" "$AH" "crop=$rw:$rh:$rx:$ry," < <(logo_times 21 "${LG_T[i]}")
+  (( LG_GOT >= 9 )) || return 1
+  logo_odd "$LGD/sn.raw" "$AW" "$AH"
+  LOGO_SENS=high; logo_detect_core "sn$i" "$LGD" "$LGD/sn.raw" "$LG_GOT" "$AW" "$AH" 0 12; k=$?; LOGO_SENS=$sv
+  rm -f -- "$LGD/sn.raw"
+  (( k == 0 )) || return 1
+  # the matched box, in the coordinates of this cut-out
+  bx0=$(( (LG_BX[i] - rx) * AW / rw )); by0=$(( (LG_BY[i] - ry) * AH / rh )); bx1=$(( (LG_BX[i] + LG_BW[i] - rx) * AW / rw )); by1=$(( (LG_BY[i] + LG_BH[i] - ry) * AH / rh ))
+  ux0=$bx0; uy0=$by0; ux1=$bx1; uy1=$by1
+  mw=$(( (bx1 - bx0) * 17 / 10 )); mh=$(( (by1 - by0) * 15 / 10 )); g=$(( (by1 - by0) / 4 )); (( g < 4 )) && g=4
+  while (( n )); do       # add every piece that touches (or nearly touches) what we have, as long as it stays logo-sized
+    n=0
+    for (( k = 0; k < DT_N; k++ )); do
+      [[ -z ${used[k]-} ]] || continue
+      (( DT_X0[k] <= ux1 + g && DT_X1[k] >= ux0 - g && DT_Y0[k] <= uy1 + g && DT_Y1[k] >= uy0 - g )) || continue
+      nx0=$(( DT_X0[k] < ux0 ? DT_X0[k] : ux0 )); ny0=$(( DT_Y0[k] < uy0 ? DT_Y0[k] : uy0 ))
+      nx1=$(( DT_X1[k] > ux1 ? DT_X1[k] : ux1 )); ny1=$(( DT_Y1[k] > uy1 ? DT_Y1[k] : uy1 ))
+      (( nx1 - nx0 <= mw && ny1 - ny0 <= mh )) || continue
+      ux0=$nx0; uy0=$ny0; ux1=$nx1; uy1=$ny1; used[k]=1; n=1
+    done
+  done
+  logo_map "$ux0" "$uy0" "$ux1" "$uy1" "$AW" "$AH" "$rx" "$ry" "$rw" "$rh"
+  local newm="$LGD/snm$i.png"
+  ffmpeg -nostdin -v error -y -i "$LGD/sn$i.pgm" \
+    -vf "dilation,scale=${rw}:${rh}:flags=bilinear,lut=y='if(gt(val\\,64)\\,255\\,0)',format=gray,pad=${fw}:${fh}:${rx}:${ry}:black" -frames:v 1 "$newm" 2>>"$LOG"
+  [[ -s $newm ]] || return 1
+  LG_BX[i]=$MP_X; LG_BY[i]=$MP_Y; LG_BW[i]=$MP_W; LG_BH[i]=$MP_H; LG_SRC[i]=$newm; LG_MODE[i]=shape; logo_clamp "$i"
+  local aw ah rest
+  read -r rest rest rest rest aw ah <<<"${LG_AB[i]}"
+  LG_AB[i]="$(( LG_BX[i] * aw / fw )) $(( LG_BY[i] * ah / fh )) $(( (LG_BX[i] + LG_BW[i]) * aw / fw - 1 )) $(( (LG_BY[i] + LG_BH[i]) * ah / fh - 1 )) $aw $ah"
+  LG_NOREF+=" $i "       # already measured finely: the later sharpening must not shrink it again
+  return 0
+}
+logo_gap_add() {   # $1 src $2 template $3 x $4 y $5 from $6 to $7 edge picture $8 time before ("" = none) $9 time after ("" = none)
+  local src=$1 t=$2 x=$3 y=$4 lo=$5 hi=$6 score=${10:-1} x0 y0 x1 y1 aw ah dx dy idx mid
+  read -r x0 y0 x1 y1 aw ah <<<"${TPL_B[t]}"
+  dx=$(( x - x0 )); dy=$(( y - y0 ))
+  if (( dx >= -4 && dx <= 4 && dy >= -4 && dy <= 4 )); then      # the same place: that logo was simply on for longer
+    [[ -n ${LG_T[t]} ]] && LG_T[t]=$(logo_spec_join "${LG_T[t]},$lo-$hi")
+    ok "  Logo $(( t + 1 )) is also there at $lo-$hi s."
+    return 0
+  fi
+  logo_shift_mask "${TPL_M[t]}" "$dx" "$dy" "$LGD/gm$LG_N.pgm" "$x0 $y0 $x1 $y1" || return 1
+  local nx0=$(( x0 + dx )) ny0=$(( y0 + dy )) nx1=$(( x1 + dx )) ny1=$(( y1 + dy ))
+  (( nx0 < 0 )) && nx0=0; (( ny0 < 0 )) && ny0=0; (( nx1 > aw - 1 )) && nx1=$(( aw - 1 )); (( ny1 > ah - 1 )) && ny1=$(( ah - 1 ))
+  logo_map "$nx0" "$ny0" "$nx1" "$ny1" "$aw" "$ah" 0 0 "$LG_FW" "$LG_FH"
+  logo_add "$MP_X" "$MP_Y" "$MP_W" "$MP_H" shape "$LGD/gm$LG_N.pgm" "" "$7" "$nx0 $ny0 $nx1 $ny1 $aw $ah"
+  idx=$(( LG_N - 1 )); logo_clamp "$idx"
+  # ask the pictures themselves where it really starts and ends
+  mid=$(awk -v a="$lo" -v b="$hi" 'BEGIN{ printf "%.3f", (a + b) / 2 }')
+  if [[ -n $8 ]] && logo_track start "$idx" "$mid" "$8" "$LG_FROM"; then lo=$(awk -v a="$lo" -v e="$LG_EDGE" 'BEGIN{ printf "%.3f", (e < a ? e : a) }'); fi
+  if [[ -n $9 ]] && logo_track end "$idx" "$mid" "$9" "$LG_TO"; then hi=$(awk -v a="$hi" -v e="$LG_EDGE" 'BEGIN{ printf "%.3f", (e > a ? e : a) }'); fi
+  LG_T[idx]=$(awk -v s="$lo" -v t="$hi" -v a="$LG_FROM" -v b="$LG_TO" 'BEGIN{ s -= 0.12; t += 0.12; if (s < a) s = a; if (t > b) t = b; printf "%.2f-%.2f", s, t }')
+  awk -v v="$score" 'BEGIN{ exit !(v < 0.75) }' && logo_snap "$src" "$idx"
+  ok "  The same logo was also found $(logo_where "$idx") at ${LG_T[idx]} s."
+}
+logo_search_stretch() {   # $1 src $2 g0 $3 g1 $4 piece length $5 stop-at-first-miss (1|0) $6.. template indexes
+  local src=$1 g0=$2 g1=$3 len=$4 stop=$5 n k j i x y sc best bt bx by x0 y0 rest same c0 c1 tag
+  shift 5
+  local -a HT=() HX=() HY=() HS=() PS=() PE=() PF=()
+  n=$(awk -v a="$g0" -v b="$g1" -v l="$len" 'BEGIN{ n = int((b - a) / l + 0.999); if (n < 1) n = 1; if (n > 40) n = 40; print n }')
+  for (( k = 0; k < n; k++ )); do
+    c0=$(awk -v a="$g0" -v b="$g1" -v n="$n" -v k="$k" 'BEGIN{ printf "%.3f", a + (b - a) * k / n }')
+    c1=$(awk -v a="$g0" -v b="$g1" -v n="$n" -v k="$k" 'BEGIN{ printf "%.3f", a + (b - a) * (k + 1) / n }')
+    PS[k]=$c0; PE[k]=$c1; HT[k]=-1
+    LG_GAPS=$(( LG_GAPS + 1 )); tag=g$LG_GAPS; PF[k]=$LGD/$tag.e
+    logo_edges_of "$src" "$tag" "$c0" "$c1" || { (( stop )) && break; continue; }
+    best=-2; bt=-1
+    for i in "$@"; do
+      read -r x y sc < <(logo_match "$i" "${PF[k]}") || continue
+      if awk -v a="$sc" -v b="$best" 'BEGIN{ exit !(a > b) }'; then best=$sc; bt=$i; bx=$x; by=$y; fi
+    done
+    (( LOGO_DEBUG )) && printf '\n[debug] gap %s-%ss: best %s at %s,%s (logo %s)' "$c0" "$c1" "$best" "$bx" "$by" "$(( bt + 1 ))" >&2
+    (( bt >= 0 )) || { (( stop )) && break; continue; }
+    read -r x0 y0 rest <<<"${TPL_B[bt]}"
+    same=0; (( bx - x0 >= -4 && bx - x0 <= 4 && by - y0 >= -4 && by - y0 <= 4 )) && same=1
+    if (( stop )); then      # fixed mode: ONE clear other place from the start on, or nothing
+      (( ! same )) && awk -v v="$best" 'BEGIN{ exit !(v >= 0.65) }' || break
+      (( k == 0 )) || (( bx - HX[0] >= -4 && bx - HX[0] <= 4 && by - HY[0] >= -4 && by - HY[0] <= 4 )) || break
+      HT[k]=$bt; HX[k]=$bx; HY[k]=$by; HS[k]=$best
+    # moving mode: a clear match anywhere; a weaker one only exactly where that logo already sits
+    elif awk -v v="$best" -v s="$same" 'BEGIN{ exit !(v >= 0.5 || (s && v >= 0.35)) }'; then HT[k]=$bt; HX[k]=$bx; HY[k]=$by; HS[k]=$best; fi
+  done
+  k=0
+  while (( k < n )); do
+    if (( ${HT[k]:--1} < 0 )); then k=$(( k + 1 )); continue; fi
+    j=$k
+    while (( j + 1 < n )) && (( ${HT[j+1]:--1} >= 0 )) && (( HX[j+1] - HX[k] >= -4 && HX[j+1] - HX[k] <= 4 && HY[j+1] - HY[k] >= -4 && HY[j+1] - HY[k] <= 4 )); do j=$(( j + 1 )); done
+    local before="" after=""     # a moment just outside the matched pieces: the edge lies between
+    before=$(awk -v s="${PS[k]}" -v a="$LG_FROM" -v l="$len" 'BEGIN{ if (s > a + 0.05) { x = s - (l < 1 ? l : 1); if (x < a) x = a; printf "%.3f", x } }')
+    after=$(awk -v s="${PE[j]}" -v b="$LG_TO" -v l="$len" 'BEGIN{ if (s < b - 0.05) { x = s + (l < 1 ? l : 1); if (x > b) x = b; printf "%.3f", x } }')
+    logo_gap_add "$src" "${HT[k]}" "${HX[k]}" "${HY[k]}" "${PS[k]}" "${PE[j]}" "${PF[k]}" "$before" "$after" "${HS[k]}"
+    k=$(( j + 1 ))
+  done
+}
+logo_fill_gaps() {   # $1 src $2 piece length : moving mode - search every stretch in which no logo is on
+  local src=$1 len=$2 i nt=$LG_N g0 g1 line
+  local -a tpl=() gaps=()
+  for (( i = 0; i < nt; i++ )); do tpl+=("$i"); done
+  (( nt > 0 )) || return 0
+  mapfile -t gaps < <(logo_gaps)
+  (( ${#gaps[@]} )) || return 0
+  for (( i = 0; i < nt; i++ )); do logo_template "$src" "$i"; done
+  for line in "${gaps[@]}"; do
+    read -r g0 g1 <<<"$line"
+    info "  No logo between $g0 and $g1 s so far - looking there for the same logo ..."
+    logo_search_stretch "$src" "$g0" "$g1" "$len" 0 "${tpl[@]}"
+  done
+}
+logo_check_start() {   # $1 src : fixed mode - a logo that is not at its place in the first picture may start somewhere else
+  local src=$1 i nt=$LG_N a=$LG_FROM end v
+  awk -v a="$a" -v b="$LG_TO" 'BEGIN{ exit !(b - a >= 6) }' || return 0
+  end=$(awk -v a="$a" -v b="$LG_TO" 'BEGIN{ x = a + 24; if (x > b) x = b; printf "%.3f", x }')
+  for (( i = 0; i < nt; i++ )); do
+    logo_present "$i" "$a" && continue
+    v=$LG_NCC
+    # only for a logo that really stays put later on (a flickering piece of the scenery must not be chased around)
+    local k seen=0 vals=""
+    for (( k = 0; k < 6; k++ )); do
+      logo_present "$i" "$(awk -v a="$a" -v b="$LG_TO" -v k="$k" 'BEGIN{ printf "%.3f", a + (b - a) * (0.4 + 0.11 * k) }')" && seen=$(( seen + 1 )); vals+=" $LG_NCC"
+    done
+    (( LOGO_DEBUG )) && printf '\n[debug] start check logo %d: at start %s, later%s' "$(( i + 1 ))" "$v" "$vals" >&2
+    (( seen >= 5 )) || continue
+    info "  Logo $(( i + 1 )) is not at its place in the first picture - looking for it elsewhere ..."
+    logo_template "$src" "$i" "$(awk -v a="$a" -v b="$LG_TO" 'BEGIN{ printf "%.2f-%.2f", a + (b - a) * 0.4, b }')"
+    logo_search_stretch "$src" "$a" "$end" 3 1 "$i"
+  done
+}
+
 # ------------------------------------------------------------ moving logos
-logo_present() {   # $1 index $2 time -> 0 when logo $1 is on the picture at that time (edge-pattern correlation inside its box, one frame)
-  logo_ncc_scan "$1" "$2" "$2" 1 || return 1
-  LG_NCC=$(awk 'NR == 1 { print $2 }' <<<"$LG_PS")
+logo_present() {   # $1 index $2 time -> 0 when logo $1 is on the picture around that time (edge-pattern correlation inside its box)
+  LG_NCC=0
+  logo_ncc_scan "$1" "$2" "$(awk -v t="$2" 'BEGIN{ printf "%.3f", t + 0.4 }')" 8 || return 1
+  LG_NCC=$(awk 'BEGIN{ m = -1 } $2 + 0 > m { m = $2 + 0 } END { print m }' <<<"$LG_PS")
   awk -v v="${LG_NCC:-0}" -v th="$LOGO_NCC" 'BEGIN{ exit !(v >= th) }'
 }
-LOGO_NCC=0.35; LG_NCC=0; LG_SRCVID=""
+LOGO_NCC=0.35; LG_NCC=0; LG_SRCVID=""; LG_GAPS=0; LG_NOREF=""
 logo_ncc_scan() {   # $1 index $2 t0 $3 t1 $4 fps -> LG_PS = lines "f ncc" (frame f is at t0 + f/fps): how well the edge pattern of logo $1 matches the picture
                     # inside its box, for every sampled frame between t0 and t1, in ONE ffmpeg run. rc 0 ok.
   local i=$1 t0=$2 t1=$3 fps=$4 x0 y0 x1 y1 aw ah d
@@ -6652,6 +7028,8 @@ logo_detect_moving() {   # $1 src $2 wd -> instances (one per place, with time s
     fi
     LG_T[idx]=$spec
   done
+  LG_GAPS=0; LG_NOREF=""
+  logo_fill_gaps "$src" "$Lw"
   # drop the edge / mask files of windows that were not used
   local keepf=" " u
   for (( i = 0; i < LG_N; i++ )); do keepf+="${LG_EF[i]} ${LG_SRC[i]} "; done
@@ -6931,6 +7309,7 @@ logo_autorefine() {   # $1 index $2 src -> the same "look again, finer" the edit
                       # a tighter box + a sharper outline (less of the picture gets repainted). The old box stays when the new one looks wrong.
   local i=$1 src=$2 ox=${LG_BX[$1]} oy=${LG_BY[$1]} ow=${LG_BW[$1]} oh=${LG_BH[$1]} om=${LG_MODE[$1]} os=${LG_SRC[$1]} ix iy inter un nx ny nw nh
   (( LOGO_AUTOREFINE )) || return 1
+  [[ $LG_NOREF == *" $i "* ]] && return 0
   LG_QUIET=1
   if ! logo_refine "$i" "$src"; then LG_QUIET=0; return 1; fi
   LG_QUIET=0
@@ -6939,7 +7318,7 @@ logo_autorefine() {   # $1 index $2 src -> the same "look again, finer" the edit
   inter=0; (( ix > 0 && iy > 0 )) && inter=$(( ix * iy ))
   un=$(( ow * oh + nw * nh - inter ))
   # accepted only when it is the same logo (overlap), not much bigger, and not shrunk to a fragment
-  if (( un > 0 && inter * 100 >= un * 45 && nw * nh <= ow * oh * 13 / 10 && nw * nh * 100 >= ow * oh * 35 )); then
+  if (( un > 0 && (inter * 100 >= un * 45 || inter * 100 >= nw * nh * 92) && nw * nh <= ow * oh * 13 / 10 && nw * nh * 100 >= ow * oh * 35 )); then
     (( LOGO_DEBUG )) && printf '\n[debug] logo %d refined: %sx%s+%s+%s -> %sx%s+%s+%s' "$(( i + 1 ))" "$ow" "$oh" "$ox" "$oy" "$nw" "$nh" "$nx" "$ny" >&2
     return 0
   fi
@@ -7251,7 +7630,7 @@ function detect(    i, x, y, gx, gy, mag, hist, b, tot, acc_t, T, ang, th, rho, 
   }
   return bestS
 }
-function bbox_iou(a, b,    ax0, ax1, ay0, ay1, bx0, bx1, by0, by1, k, ix, iy, inter, un) {
+function bbox_iou(a, b,    ax0, ax1, ay0, ay1, bx0, bx1, by0, by1, k, ix, iy, ia, un) {
   ax0 = 1e9; ax1 = -1e9; ay0 = 1e9; ay1 = -1e9; bx0 = 1e9; bx1 = -1e9; by0 = 1e9; by1 = -1e9
   for (k = 0; k < 4; k++) {
     x = CQ_[a, 2 * k]; y = CQ_[a, 2 * k + 1]; if (x < ax0) ax0 = x; if (x > ax1) ax1 = x; if (y < ay0) ay0 = y; if (y > ay1) ay1 = y
@@ -7259,8 +7638,8 @@ function bbox_iou(a, b,    ax0, ax1, ay0, ay1, bx0, bx1, by0, by1, k, ix, iy, in
   }
   ix = (ax1 < bx1 ? ax1 : bx1) - (ax0 > bx0 ? ax0 : bx0); iy = (ay1 < by1 ? ay1 : by1) - (ay0 > by0 ? ay0 : by0)
   if (ix <= 0 || iy <= 0) return 0
-  inter = ix * iy; un = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
-  return inter / un
+  ia = ix * iy; un = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - ia
+  return ia / un
 }
 function angdiff(t1, t2,    d) { d = t1 - t2; while (d > pi_() / 2) d -= pi_(); while (d < -pi_() / 2) d += pi_(); return abs_(d) }
 function meanang(i, j,    s2, c2) { s2 = sin(2 * LA[i]) + sin(2 * LA[j]); c2 = cos(2 * LA[i]) + cos(2 * LA[j]); return 0.5 * atan2(s2, c2) }
@@ -7715,7 +8094,9 @@ fs_aw() {   # -> FS_AW FS_AH FS_BAND : the size the tracker works at (LG_FW / LG
 }
 fs_frames() {   # $1 src [extra output args] -> small gray pictures (raw) on stdout; the same frames (and count) the encoder will see
   local src=$1; shift
-  ffmpeg -nostdin -v error "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -an -sn -dn -vf "scale=${FS_AW}:${FS_AH}:flags=area,format=gray" \
+  # setpts: phone videos often have a variable frame rate with repeated / crowded time stamps; the rawvideo muxer of a newer ffmpeg then stops with
+  # "Application provided invalid, non monotonically increasing dts". Every picture gets a clean, evenly spaced time stamp here (only their ORDER matters).
+  ffmpeg -nostdin -v error "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -an -sn -dn -vf "scale=${FS_AW}:${FS_AH}:flags=area,format=gray,setpts=N/(30*TB)" \
     "${FPSMODE_OPT[@]}" "$@" -f rawvideo -pix_fmt gray - 2>>"$LOG"
 }
 fs_detect() {   # $1 src -> FS_QC[1..FS_NQ] (corners TL TR BR BL, tracker pixels) and FS_QS[] (scores) ; rc 0 = something found
@@ -7940,6 +8321,719 @@ fs_tool_one() {   # menu tool: one video (pick_target / FORCE_TARGET) with quest
   return $sv_n
 }
 
+# ================================================================ AI ENGINE (v3.8.0)
+# vc --enhance --enhance-preset ai FILE ...     (or --enhance-engine ai)
+#   Real-ESRGAN (open source, BSD-3) run on the phone's CPU through ncnn. Nothing is bundled: the first time, vc downloads ncnn (source),
+#   builds only the 19 layers the models need (a few minutes, once), compiles a small tool (vc_sr, embedded below) and downloads the model files.
+#   Models (ncnn format, from the Upscayl model collection):
+#     lite      Real-ESRGAN general v3 (compact)  2.4 MB   fast, very good on photos and video frames          (default)
+#     standard  Real-ESRGAN x4plus                33 MB    the best quality for photos, about 15x slower
+#     art       Real-ESRGAN x4plus anime 6B        9 MB    drawings, anime, illustrations
+#   The models enlarge 4x; the result is then fitted to the size you asked for (2x by default) with a lanczos step - supersampling.
+AI_MODEL=lite; AI_TILE=0; AI_THREADS=0; AI_INSTALL_ONLY=0; AI_STATUS_ONLY=0
+AI_NCNN_TAG=20250916; AI_NCNN_COMMIT=${VC_NCNN_COMMIT-c4193aa};      # the commit of that release on GitHub
+AI_PINS=""      # "file=sha256 file=sha256" - fixed hashes; when empty, the hash of the first download is remembered and checked from then on
+ AI_MODEL_BASE="https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models"
+AI_MF=""; AI_MB=0; AI_MP=0; AI_MD=""
+ai_dir() { printf '%s' "${CONF_DIR:-$HOME/.config/vidcompress}/ai"; }
+ai_model_info() {   # $1 lite|standard|art -> AI_MF (file name) AI_MB AI_MP (byte sizes) AI_MD ; rc 1 unknown
+  case $1 in
+    lite)     AI_MF=upscayl-lite-4x;     AI_MB=2435272;  AI_MP=5019;   AI_MD="Real-ESRGAN general v3 (compact) - fast";;
+    standard) AI_MF=upscayl-standard-4x; AI_MB=33424520; AI_MP=116029; AI_MD="Real-ESRGAN x4plus - best quality, slow";;
+    art)      AI_MF=digital-art-4x;      AI_MB=8943500;  AI_MP=30290;  AI_MD="Real-ESRGAN x4plus anime 6B - drawings / anime";;
+    *) return 1;;
+  esac
+}
+ai_has_engine() { [[ -x $(ai_dir)/bin/vc_sr ]]; }
+ai_sha() { sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1; }
+ai_check_hash() {   # $1 file -> 0 when its SHA-256 is the expected one (the first time without a pin: remember it)
+  local f=$1 n=${1##*/} sums=${1%/*}/SHA256SUMS have want="" p h x
+  have=$(ai_sha "$f"); [[ ${#have} -eq 64 ]] || return 1
+  for p in $AI_PINS; do [[ ${p%%=*} == "$n" ]] && want=${p#*=}; done
+  if [[ -z $want && -s $sums ]]; then while read -r h x; do [[ $x == "$n" ]] && want=$h; done < "$sums"; fi
+  if [[ -z $want ]]; then printf '%s  %s\n' "$have" "$n" >> "$sums"; return 0; fi
+  [[ $have == "$want" ]] && return 0
+  warn "  $n does not match its expected SHA-256 (changed or damaged). If a newer model is intended, delete its line in $sums."
+  return 1
+}
+ai_has_model() {   # $1 name
+  ai_model_info "$1" || return 1
+  local d; d=$(ai_dir)/models
+  [[ -s $d/$AI_MF.bin && -s $d/$AI_MF.param ]] && [[ $(fsize "$d/$AI_MF.bin") == "$AI_MB" && $(fsize "$d/$AI_MF.param") == "$AI_MP" ]] \
+    && ai_check_hash "$d/$AI_MF.bin" && ai_check_hash "$d/$AI_MF.param"
+}
+ai_status() {
+  local m d; d=$(ai_dir)
+  printf '\n%s== AI engine (Real-ESRGAN on the CPU) ==%s\n' "$C_B" "$C_0"
+  if ai_has_engine; then ok "Engine: installed ($d/bin/vc_sr)"; else warn "Engine: not installed  (vc --ai-install builds it, once)"; fi
+  for m in lite standard art; do
+    ai_model_info "$m"
+    if ai_has_model "$m"; then ok "Model $m: installed  - $AI_MD"
+      printf '      sha256 %s  %s.bin\n      sha256 %s  %s.param\n' "$(ai_sha "$(ai_dir)/models/$AI_MF.bin")" "$AI_MF" "$(ai_sha "$(ai_dir)/models/$AI_MF.param")" "$AI_MF"
+    else printf '  - Model %s: not downloaded  - %s (%s)\n' "$m" "$AI_MD" "$(human $(( AI_MB + AI_MP )))"; fi
+  done
+  echo
+}
+ai_fetch() {   # $1 url $2 file
+  if command -v curl >/dev/null 2>&1; then curl -L -f -s --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 -o "$2" "$1" >>"$LOG" 2>&1
+  elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1" >>"$LOG" 2>&1
+  else err "Neither curl nor wget is installed (Termux: pkg install curl)."; return 1; fi
+}
+ai_get_model() {   # $1 name -> the two model files in place and checked
+  local d f
+  ai_model_info "$1" || { err "Unknown AI model: $1 (lite | standard | art)"; return 1; }
+  ai_has_model "$1" && return 0
+  d=$(ai_dir)/models; mkdir -p "$d"
+  info "  Downloading the model '$1' ($(human $(( AI_MB + AI_MP )))) ..."
+  for f in param bin; do
+    ai_fetch "$AI_MODEL_BASE/$AI_MF.$f" "$d/$AI_MF.$f.part" || { err "  Download failed: $AI_MF.$f (is the internet on?)"; rm -f -- "$d/$AI_MF.$f.part"; return 1; }
+    mv -f -- "$d/$AI_MF.$f.part" "$d/$AI_MF.$f"
+  done
+  ai_has_model "$1" || { err "  The downloaded model files have the wrong size or SHA-256 - removed. Try again."; rm -f -- "$d/$AI_MF".param "$d/$AI_MF".bin; return 1; }
+  ok "  Model '$1' is ready."
+}
+ai_write_tool() {   # $1 file.cpp
+  cat > "$1" <<'VC_SR_CPP_EOF'
+// vc_sr - AI super-resolution (the Real-ESRGAN family, ncnn models) on the CPU.
+//   vc_sr -m MODEL_PREFIX [-t TILE] [-j THREADS] -i INDIR -o OUTDIR      every picture in INDIR -> OUTDIR (png)
+//   vc_sr -m MODEL_PREFIX [-t TILE] [-j THREADS] -I in.png -O out.png    one picture
+// MODEL_PREFIX = path without .param / .bin ; the model makes 4x. Prints "PROGRESS i n seconds name" per picture.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <chrono>
+#include <dirent.h>
+#include <sys/stat.h>
+#include "net.h"
+#include "cpu.h"
+#include "simpleocv.h"
+
+static const int SCALE = 4;
+
+static bool has_ext(const std::string& n)
+{
+    size_t p = n.rfind('.');
+    if (p == std::string::npos) return false;
+    std::string e = n.substr(p + 1);
+    for (auto& c : e) c = (char)tolower(c);
+    return e == "png" || e == "jpg" || e == "jpeg" || e == "bmp";
+}
+
+static int upscale(ncnn::Net& net, const cv::Mat& bgr, cv::Mat& out, int tile, int pre)
+{
+    const int w = bgr.cols, h = bgr.rows;
+    out.create(h * SCALE, w * SCALE, CV_8UC3);
+    const float norm[3] = {1 / 255.f, 1 / 255.f, 1 / 255.f};
+    for (int ty = 0; ty < h; ty += tile)
+        for (int tx = 0; tx < w; tx += tile)
+        {
+            const int x0 = tx, y0 = ty, x1 = std::min(tx + tile, w), y1 = std::min(ty + tile, h);
+            const int ix0 = x0 - pre, iy0 = y0 - pre, iw = (x1 + pre) - ix0, ih = (y1 + pre) - iy0;
+            std::vector<unsigned char> buf((size_t)iw * ih * 3);
+            for (int y = 0; y < ih; y++)
+            {
+                const int sy = std::min(std::max(iy0 + y, 0), h - 1);
+                const unsigned char* src = bgr.data + (size_t)sy * w * 3;
+                unsigned char* dst = &buf[(size_t)y * iw * 3];
+                for (int x = 0; x < iw; x++)
+                {
+                    const int sx = std::min(std::max(ix0 + x, 0), w - 1);
+                    dst[x * 3 + 0] = src[sx * 3 + 2];   // BGR -> RGB
+                    dst[x * 3 + 1] = src[sx * 3 + 1];
+                    dst[x * 3 + 2] = src[sx * 3 + 0];
+                }
+            }
+            ncnn::Mat in = ncnn::Mat::from_pixels(buf.data(), ncnn::Mat::PIXEL_RGB, iw, ih);
+            for (int c = 0; c < 3; c++)          // 0..255 -> 0..1 by hand (this ncnn is built without the Scale layer)
+            {
+                float* p = in.channel(c);
+                for (int i = 0; i < iw * ih; i++) p[i] *= norm[c];
+            }
+            ncnn::Extractor ex = net.create_extractor();
+            ex.input("data", in);
+            ncnn::Mat o;
+            if (ex.extract("output", o) != 0) return -1;
+            for (int y = y0 * SCALE; y < y1 * SCALE; y++)
+            {
+                const int oy = y - iy0 * SCALE;
+                unsigned char* dst = out.data + (size_t)y * w * SCALE * 3;
+                const float* r = o.channel(0).row(oy);
+                const float* g = o.channel(1).row(oy);
+                const float* b = o.channel(2).row(oy);
+                for (int x = x0 * SCALE; x < x1 * SCALE; x++)
+                {
+                    const int ox = x - ix0 * SCALE;
+                    float v;
+                    v = r[ox] * 255.f; dst[x * 3 + 2] = (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v + 0.5f));
+                    v = g[ox] * 255.f; dst[x * 3 + 1] = (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v + 0.5f));
+                    v = b[ox] * 255.f; dst[x * 3 + 0] = (unsigned char)(v < 0 ? 0 : (v > 255 ? 255 : v + 0.5f));
+                }
+            }
+        }
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    std::string model, indir, outdir, in1, out1;
+    int tile = 128, threads = 0;
+    for (int i = 1; i < argc - 1; i += 2)
+    {
+        std::string a = argv[i];
+        if (a == "-m") model = argv[i + 1];
+        else if (a == "-t") tile = atoi(argv[i + 1]);
+        else if (a == "-j") threads = atoi(argv[i + 1]);
+        else if (a == "-i") indir = argv[i + 1];
+        else if (a == "-o") outdir = argv[i + 1];
+        else if (a == "-I") in1 = argv[i + 1];
+        else if (a == "-O") out1 = argv[i + 1];
+    }
+    if (model.empty() || ((indir.empty() || outdir.empty()) && (in1.empty() || out1.empty())))
+    {
+        fprintf(stderr, "usage: vc_sr -m MODEL [-t TILE] [-j THREADS] (-i INDIR -o OUTDIR | -I in.png -O out.png)\n");
+        return 2;
+    }
+    if (tile < 32) tile = 32;
+    ncnn::set_cpu_powersave(2);   // the fast cores
+    if (threads <= 0) { threads = ncnn::get_big_cpu_count(); if (threads <= 0) threads = ncnn::get_cpu_count(); }
+    ncnn::Net net;
+    net.opt.num_threads = threads;
+    net.opt.lightmode = true;
+    if (net.load_param((model + ".param").c_str()) != 0 || net.load_model((model + ".bin").c_str()) != 0)
+    {
+        fprintf(stderr, "cannot load the model %s\n", model.c_str());
+        return 3;
+    }
+    std::vector<std::pair<std::string, std::string> > jobs;
+    if (!in1.empty()) jobs.push_back(std::make_pair(in1, out1));
+    else
+    {
+        std::vector<std::string> names;
+        DIR* d = opendir(indir.c_str());
+        if (!d) { fprintf(stderr, "cannot open %s\n", indir.c_str()); return 4; }
+        while (struct dirent* e = readdir(d)) if (has_ext(e->d_name)) names.push_back(e->d_name);
+        closedir(d);
+        std::sort(names.begin(), names.end());
+        mkdir(outdir.c_str(), 0755);
+        for (auto& n : names)
+        {
+            std::string base = n.substr(0, n.rfind('.'));
+            jobs.push_back(std::make_pair(indir + "/" + n, outdir + "/" + base + ".png"));
+        }
+    }
+    int done = 0;
+    for (auto& j : jobs)
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        cv::Mat src = cv::imread(j.first, 1), out;
+        if (src.empty()) { fprintf(stderr, "cannot read %s\n", j.first.c_str()); return 5; }
+        if (upscale(net, src, out, tile, 10) != 0) { fprintf(stderr, "the model failed on %s\n", j.first.c_str()); return 6; }
+        if (!cv::imwrite(j.second, out)) { fprintf(stderr, "cannot write %s\n", j.second.c_str()); return 7; }
+        double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        done++;
+        printf("PROGRESS %d %d %.2f %s\n", done, (int)jobs.size(), sec, j.first.c_str());
+        fflush(stdout);
+    }
+    return 0;
+}
+VC_SR_CPP_EOF
+}
+ai_install_engine() {   # build ncnn (only the needed layers) and the inference tool. rc 0 ok
+  local d w cxx n keep offs=() arch cfg=() jobs lg inst
+  ai_has_engine && return 0
+  d=$(ai_dir); w=$d/work; mkdir -p "$d/bin" "$w"; lg=$d/install.log; : > "$lg"
+  info "  Building the AI engine (ncnn + a small tool). This is done once and takes a few minutes (5-25 on a phone); the log: $lg"
+  if command -v pkg >/dev/null 2>&1 && [[ -n ${PREFIX:-} ]]; then
+    info "  Termux: installing the build tools (git, cmake, make, clang, libomp) ..."
+    pkg install -y git cmake make clang libomp >>"$lg" 2>&1 || warn "  pkg install reported a problem - continuing if the tools exist."
+  fi
+  for n in git cmake make; do command -v "$n" >/dev/null 2>&1 || { err "  '$n' is missing - install it (Termux: pkg install $n) and run again."; return 1; }; done
+  for n in clang++ c++ g++; do command -v "$n" >/dev/null 2>&1 && { cxx=$n; break; }; done
+  [[ -n $cxx ]] || { err "  No C++ compiler found (Termux: pkg install clang)."; return 1; }
+  rm -rf -- "$w"; mkdir -p "$w"
+  info "  Step 1/4: getting ncnn $AI_NCNN_TAG ..."
+  git clone --quiet --depth 1 --branch "$AI_NCNN_TAG" https://github.com/Tencent/ncnn.git "$w/ncnn" >>"$lg" 2>&1 || { err "  Could not download ncnn from GitHub (is the internet on?)."; rm -rf -- "$w"; return 1; }
+  if [[ -n $AI_NCNN_COMMIT ]]; then
+    n=$(git -C "$w/ncnn" rev-parse HEAD 2>/dev/null)
+    [[ $n == "$AI_NCNN_COMMIT"* ]] || { err "  The downloaded ncnn source is not the expected commit ($AI_NCNN_COMMIT, got ${n:0:7}) - not building it."; rm -rf -- "$w"; return 1; }
+    ok "  ncnn source checked: commit $n   (the full 40-character id; it can replace the short one in AI_NCNN_COMMIT)"
+  fi
+  # only the layers the Real-ESRGAN models use are built: the build is about 8x faster
+  keep=" concat convolution eltwise input prelu split binaryop interp pixelshuffle padding packing cast crop relu clip reshape flatten permute memorydata "
+  for n in $(grep -o 'ncnn_add_layer([A-Za-z0-9_]*' "$w/ncnn/src/CMakeLists.txt" | sed 's/.*(//' | tr 'A-Z' 'a-z'); do [[ $keep == *" $n "* ]] || offs+=(-DWITH_LAYER_"$n"=OFF); done
+  arch=$(uname -m)
+  case $arch in
+    x86_64|amd64) cfg=(-DNCNN_RUNTIME_CPU=OFF); grep -qw avx2 /proc/cpuinfo 2>/dev/null && cfg+=(-DNCNN_AVX2=ON) || cfg+=(-DNCNN_AVX2=OFF -DNCNN_AVX=OFF);;
+    *) cfg=();;
+  esac
+  inst=$w/inst; jobs=$(nproc 2>/dev/null || echo 2)
+  info "  Step 2/4: configuring ($arch) ..."
+  cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+    -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
+    -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1 \
+    || { warn "  OpenMP was not found - building without it (slower)."; rm -rf -- "$w/build"
+         cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+           -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
+           -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1; } \
+    || { err "  The configuration failed - see $lg"; return 1; }
+  info "  Step 3/4: building ncnn with $jobs job(s) - the long part ..."
+  cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
+  info "  Step 4/4: compiling the small AI tool ..."
+  ai_write_tool "$w/vc_sr.cpp"
+  "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
+    || "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
+    || { err "  Compiling the tool failed - see $lg"; return 1; }
+  rm -rf -- "$w"
+  ai_has_engine || { err "  The tool was not produced."; return 1; }
+  ok "  AI engine installed."
+  return 0
+}
+ai_install() {   # $1 model -> engine + model ready. rc 0 ok
+  ai_install_engine && ai_get_model "${1:-$AI_MODEL}"
+}
+ai_ensure() {   # before an AI run: install what is missing (asks first when a person is there)
+  local need="" ans
+  ai_model_info "$AI_MODEL" || { err "Unknown AI model: $AI_MODEL (lite | standard | art)"; return 1; }
+  ai_has_engine || need="the AI engine (built once from the ncnn source: needs git, cmake and a C++ compiler; a few minutes) "
+  ai_has_model "$AI_MODEL" || need+="the model '$AI_MODEL' ($(human $(( AI_MB + AI_MP ))) download)"
+  [[ -z $need ]] && return 0
+  info "  The AI mode needs: $need"
+  if (( ! AUTO )) && is_tty; then
+    ans=$(ask "Download / build it now? (y/n)" "y")
+    [[ ${ans,,} == y* ]] || { warn "  Skipped. (vc --ai-install does it later.)"; return 1; }
+  elif (( ! AUTO )); then err "  Run  vc --ai-install  first (or add -y to let vc do it)."; return 1; fi
+  ai_install "$AI_MODEL"
+}
+
+# ================================================================ ENHANCER (v3.7.0)
+# vc --enhance FILE ...   (pictures and videos)
+#   Looks at the material first (noise, block artefacts, softness, brightness, colour - on small crops at full resolution), then builds
+#   the chain it needs and nothing more:  deblock -> denoise -> deband -> upscale (lanczos) -> detail (CAS + clarity) -> tone / colour -> grain.
+#   Clean material is left alone; noisy / blocky / soft / dark / faded material gets exactly what it lacks. Everything is plain ffmpeg + awk.
+#   An AI upscaler (realesrgan / realsr / waifu2x ncnn, or your own command) is used when it is installed (--enhance-engine).
+ENH_MODE=0; ENH_PRESET=auto; ENH_LEVEL=2; ENH_SCALE=""; ENH_DENOISE=auto; ENH_DEBLOCK=auto; ENH_SHARPEN=auto; ENH_COLOR=auto; ENH_GRAIN=auto
+ENH_ENGINE=auto; ENH_AI_CMD=""; ENH_AI_MODEL=""; ENH_FPS=""; ENH_IMGFMT=""; ENH_VF=""; ENH_ANALYZE_ONLY=0; ENH_AI_MAXFRAMES=1500; ENH_AI_MAXMIN=180
+EN_NOISE=0; EN_BLOCK=1; EN_SOFT=0.64; EN_YAVG=110; EN_YLOW=25; EN_YHIGH=215; EN_SAT=40; EN_W=0; EN_H=0; EN_OUTW=0; EN_OUTH=0; EN_PLAN=""; ENH_D=""
+EN_PRE=""; EN_UP=""; EN_DET=""; EN_TONE=""; EN_GRAINF=""; EN_AI_KIND=""; EN_AI_FACTOR=4; EN_SF=1
+enh_probe_img() {   # $1 picture -> EN_W EN_H
+  local r
+  r=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$1" 2>/dev/null | head -1)
+  EN_W=${r%%,*}; EN_H=${r##*,}
+  [[ $EN_W =~ ^[0-9]+$ && $EN_H =~ ^[0-9]+$ ]] && (( EN_W > 0 && EN_H > 0 ))
+}
+enh_analyze() {   # $1 src $2 1 = a picture, 0 = a video (needs EN_W EN_H and DUR) -> EN_NOISE EN_BLOCK EN_SOFT EN_YAVG EN_YLOW EN_YHIGH EN_SAT
+  local src=$1 isimg=$2 k n=6 t cw ch res ss
+  EN_NOISE=0; EN_BLOCK=1; EN_SOFT=0.64; EN_YAVG=110; EN_YLOW=25; EN_YHIGH=215; EN_SAT=40
+  cw=$(( EN_W < 448 ? EN_W : 448 )); ch=$(( EN_H < 252 ? EN_H : 252 ))
+  (( cw >= 48 && ch >= 48 )) || return 1
+  [[ -d $ENH_D ]] || return 1
+  rm -f -- "$ENH_D"/crops.raw "$ENH_D"/st*.txt
+  (( isimg )) && n=1
+  for (( k = 1; k <= n; k++ )); do
+    ss=(); t=$(awk -v d="${DUR:-0}" -v k="$k" -v n="$n" 'BEGIN{ printf "%.3f", d * k / (n + 1) }')
+    (( isimg )) || ss=(-ss "$t")
+    ffmpeg -nostdin -v error "${ss[@]}" -i "$src" -frames:v 1 -an -sn -dn \
+      -filter_complex "[0:v]format=yuv420p,split[a][b];[a]crop=$cw:$ch:(iw-$cw)/2:(ih-$ch)/2,format=gray[g];[b]scale=320:-2,signalstats,metadata=print:file=$ENH_D/st$k.txt[x]" \
+      -map "[g]" -frames:v 1 -f rawvideo -pix_fmt gray - -map "[x]" -frames:v 1 -f null /dev/null >> "$ENH_D/crops.raw" 2>>"$LOG" || true
+  done
+  [[ -s $ENH_D/crops.raw ]] || return 1
+  res=$(od -An -v -tu1 -w"$cw" "$ENH_D/crops.raw" | awk -v CW="$cw" -v CH="$ch" '
+    function med(A, n,    i, j, t) { for (i = 1; i < n; i++) { t = A[i]; j = i - 1; while (j >= 0 && A[j] > t) { A[j + 1] = A[j]; j-- } A[j + 1] = t } return A[int(n / 2)] }
+    { r = NR - 1; f = int(r / CH); y = r - f * CH; b = (f * CH + y) * CW; for (x = 0; x < CW; x++) P[b + x] = $(x + 1) + 0; if (f + 1 > NF_) NF_ = f + 1 }
+    END {
+      for (f = 0; f < NF_; f++) {
+        o = f * CH * CW; nb = 0
+        for (by = 1; by + 16 <= CH - 1; by += 16) for (bx = 1; bx + 16 <= CW - 1; bx += 16) {      # noise: Immerkaer, per 16x16 block, the quiet blocks
+          s = 0
+          for (y = by; y < by + 16; y++) { i = o + y * CW + bx
+            for (x = 0; x < 16; x++) { l = P[i - CW - 1] - 2 * P[i - CW] + P[i - CW + 1] - 2 * P[i - 1] + 4 * P[i] - 2 * P[i + 1] + P[i + CW - 1] - 2 * P[i + CW] + P[i + CW + 1]; s += (l < 0 ? -l : l); i++ } }
+          BS[nb++] = 1.2533 * s / (6 * 256) }
+        for (i = 1; i < nb; i++) { t = BS[i]; j = i - 1; while (j >= 0 && BS[j] > t) { BS[j + 1] = BS[j]; j-- } BS[j + 1] = t }
+        NZ[f] = (nb > 0 ? BS[int(nb * 0.2)] : 0)
+        for (k = 0; k < 8; k++) { SH[k] = 0; SV[k] = 0; CH_[k] = 0; CV_[k] = 0 }
+        d1 = 0; n1 = 0; d2 = 0; n2 = 0
+        for (y = 0; y < CH - 2; y++) { i = o + y * CW
+          for (x = 0; x < CW - 2; x++) { v = P[i + x]
+            a = P[i + x + 1] - v; if (a < 0) a = -a; SH[x % 8] += a; CH_[x % 8]++; d1 += a; n1++
+            c = P[i + x + CW] - v; if (c < 0) c = -c; SV[y % 8] += c; CV_[y % 8]++; d1 += c; n1++
+            a = P[i + x + 2] - v; if (a < 0) a = -a; d2 += a; n2++
+            c = P[i + x + 2 * CW] - v; if (c < 0) c = -c; d2 += c; n2++ } }
+        rh = 0; rv = 0
+        for (pass = 0; pass < 2; pass++) { b1 = 0; b2 = 0
+          for (k = 0; k < 8; k++) { m = (pass ? SV[k] / CV_[k] : SH[k] / CH_[k]); if (m > b1) { b2 = b1; b1 = m } else if (m > b2) b2 = m }
+          if (pass) rv = (b2 > 0 ? b1 / b2 : 1); else rh = (b2 > 0 ? b1 / b2 : 1) }
+        BL[f] = (rh + rv) / 2; SF[f] = (d2 > 0 ? (d1 / n1) / (d2 / n2) : 0.64)
+      }
+      printf "%.3f %.3f %.3f\n", med(NZ, NF_), med(BL, NF_), med(SF, NF_)
+    }')
+  read -r EN_NOISE EN_BLOCK EN_SOFT <<<"$res"
+  [[ -n $EN_NOISE && -n $EN_BLOCK && -n $EN_SOFT ]] || return 1
+  res=$(cat "$ENH_D"/st*.txt 2>/dev/null | awk -F= '
+    /signalstats.YAVG=/ { ya += $2; na++ }  /signalstats.YLOW=/ { yl += $2; nl++ }  /signalstats.YHIGH=/ { yh += $2; nh++ }  /signalstats.SATAVG=/ { sa += $2; ns++ }
+    END { if (na) printf "%.1f %.1f %.1f %.1f\n", ya / na, yl / nl, yh / nh, sa / ns }')
+  [[ -n $res ]] && read -r EN_YAVG EN_YLOW EN_YHIGH EN_SAT <<<"$res"
+  return 0
+}
+enh_plan() {   # $1 1 = a picture, 0 = a video  $2 1 = an AI upscaler will do the enlarging  -> EN_PRE EN_UP EN_DET EN_TONE EN_GRAINF EN_OUTW EN_OUTH EN_PLAN
+  local out line
+  out=$(awk -v ISIMG="$1" -v AI="${2:-0}" -v W="$EN_W" -v H="$EN_H" -v N="$EN_NOISE" -v B="$EN_BLOCK" -v S="$EN_SOFT" -v YA="$EN_YAVG" -v YL="$EN_YLOW" -v YH="$EN_YHIGH" -v SA="$EN_SAT" \
+    -v LEVEL="$ENH_LEVEL" -v PRESET="$ENH_PRESET" -v SCALE="$ENH_SCALE" -v DN="$ENH_DENOISE" -v DB="$ENH_DEBLOCK" -v SH="$ENH_SHARPEN" -v CO="$ENH_COLOR" -v GR="$ENH_GRAIN" -v FPS="$ENH_FPS" '
+    function clip(v, a, b) { return v < a ? a : (v > b ? b : v) }
+    function ab(v) { return v < 0 ? -v : v }
+    BEGIN {
+      L = LEVEL + 0; if (PRESET == "restore" && L < 3) L++
+      # ---- size
+      sf = 1; explicit = 0; s = SCALE
+      if (s == "" || s == "auto") {
+        if (PRESET == "upscale" || PRESET == "ai") sf = 2
+        else if (PRESET != "clean" && PRESET != "crisp") { if (ISIMG) { if (W * H < 1100000) sf = 2 } else if (H <= 540 && W <= 960) sf = 2 }
+      } else if (s == "none" || s == "1x" || s == "off") sf = 1
+      else if (s ~ /^[0-9.]+x$/) sf = substr(s, 1, length(s) - 1) + 0
+      else if (s ~ /^[0-9]+p$/) sf = substr(s, 1, length(s) - 1) / H
+      else if (s ~ /^[0-9]+x[0-9]+$/) { split(s, d, "x"); ow = d[1] + 0; oh = d[2] + 0; sf = (ow / W > oh / H ? ow / W : oh / H); explicit = 1 }
+      else { print "ERR the scale must be auto, none, 2x, 3x, 1080p or 1920x1080"; exit 1 }
+      if (sf < 0.25 || sf > 8) { print "ERR the scale factor must be between 0.25 and 8"; exit 1 }
+      if (!explicit) { ow = int(W * sf / 2 + 0.5) * 2; oh = int(H * sf / 2 + 0.5) * 2 }
+      ow = int(ow / 2) * 2; oh = int(oh / 2) * 2
+      if (oh > 4400 || ow > 7900) { print "ERR the result would be larger than 8K"; exit 1 }
+      # ---- deblock + denoise. Measured on real photos: for compressed (blocky) material a denoiser helps more than a deblocker, so the block level
+      #      also drives the denoise strength; sharpening is held back on damaged material.
+      tf = (L == 1 ? 1.25 : (L == 3 ? 0.8 : 1.0))
+      dnN = (N < 1.6 * tf ? 0 : (N < 2.3 * tf ? 1 : (N < 3.2 * tf ? 2 : 3)))      # natural photo grain measures up to ~1.3, so the bar sits above it
+      if (ISIMG) dnB = (B < 1.12 ? 0 : (B < 1.3 ? 1 : (B < 1.6 ? 2 : 3)))
+      else dnB = (B < 1.2 ? 0 : (B < 1.45 ? 1 : (B < 1.8 ? 2 : 3)))        # video: measured - heavier filtering lowered the fidelity, so it starts later
+      t = DB
+      if (t == "" || t == "auto") db = (ISIMG ? (B < 1.3 ? 0 : (B < 1.6 ? 1 : 2)) : (B < 1.3 ? 0 : (B < 1.8 ? 1 : 2)))
+      else if (t == "off") db = 0; else if (t == "on") db = 2; else db = t + 0
+      pre = ""
+      if (db == 1) pre = "deblock=filter=weak:block=8:alpha=0.098:beta=0.05"
+      else if (db == 2) pre = "deblock=filter=weak:block=8:alpha=0.14:beta=0.07"
+      else if (db >= 3) pre = "deblock=filter=strong:block=8:alpha=0.18:beta=0.09"
+      t = DN; auto = (t == "" || t == "auto")
+      if (auto) dn = (dnN > dnB ? dnN : dnB); else if (t == "off") dn = 0; else if (t == "on") dn = 2; else dn = t + 0
+      if (PRESET == "restore" && dn == 0 && (N >= 1.0 || B >= 1.08)) dn = 1
+      sg = 0
+      if (dn > 0) {
+        if (ISIMG) {
+          if (auto) { a1 = (dnN > 0 ? 2.0 * N * (L == 3 ? 1.15 : 1) : 0); a2 = (dnB > 0 ? 2 + 4 * (B - 1) : 0); sg = (a1 > a2 ? a1 : a2); if (sg < 2) sg = 2.5 }
+          else sg = (dn == 1 ? 3 : (dn == 2 ? 5 : 8))
+          sg = clip(sg, 2, 10); f = sprintf("dctdnoiz=sigma=%.1f", sg)
+        } else f = (dn == 1 ? "hqdn3d=1.4:1.1:3:2.5" : (dn == 2 ? "hqdn3d=3:2.4:6:5" : "hqdn3d=5:4:9:8"))
+        pre = pre (pre != "" ? "," : "") f
+      }
+      if ((dnB >= 2 || PRESET == "restore") && L >= 2) pre = pre (pre != "" ? "," : "") "gradfun=strength=0.9:radius=16"
+      if (FPS != "" && !ISIMG) pre = pre (pre != "" ? "," : "") sprintf("minterpolate=fps=%s:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1", FPS)
+      # ---- upscale
+      up = ""
+      if (sf != 1 || explicit) up = sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int", ow, oh)
+      # ---- detail: CAS gives detail without halos (it raised PSNR and SSIM on clean enlargements); the wide "clarity" boost is a taste thing -> level 3 / crisp only
+      cas = 0
+      t = SH
+      if (t == "off") cas = 0
+      else if (t != "" && t != "auto" && t != "on") cas = t + 0
+      else {
+        if (sf > 1.05) cas = 0.38 + 0.12 * (L - 1); else cas = (S < 0.60 ? 0.30 : 0.18) + 0.06 * (L - 1)
+        if (S < 0.57) cas += 0.08
+        if (N > 2.0) cas *= 0.6; if (N > 3.0) cas *= 0.5
+        if (B >= 1.12) cas *= 0.65
+        if (PRESET == "crisp") cas += 0.15
+        if (PRESET == "clean") cas = 0
+        if (AI) cas *= 0.4
+      }
+      cas = clip(cas, 0, 0.85)
+      det = ""
+      if (cas >= 0.08) det = sprintf("cas=strength=%.2f", cas)
+      cl = 0
+      if (t != "off" && (L >= 3 || PRESET == "crisp") && N < 2.0 && B < 1.12 && PRESET != "clean" && !AI) cl = 0.12 + (PRESET == "crisp" ? 0.08 : 0) + (L >= 3 ? 0.06 : 0)
+      if (cl > 0) det = det (det != "" ? "," : "") sprintf("unsharp=13:13:%.2f:13:13:0", cl)
+      # ---- tone and colour: careful - a dark or low-colour picture is often meant to be that way, so only the clearly flat is touched
+      tone = ""
+      t = CO
+      if (t == "on" || (t != "off" && L >= 2 && PRESET != "clean")) {
+        g = 1
+        if ((t == "on" || L >= 3) && YA < 80 && YH > 60) g = 1 + 0.10 * (80 - YA) / 40
+        else if (YA > 185) g = 0.96
+        g = clip(g, 0.94, 1.12)
+        c = 1; rg = YH - YL; if (rg < 70 && YA > 70 && YA < 190) c = 1 + 0.07 * (70 - rg) / 30
+        c = clip(c, 1, 1.08)
+        sa = 1; if (SA >= 3 && SA < 14) sa = 1.08 + 0.06 * (14 - SA) / 11
+        if (ab(g - 1) > 0.015 || ab(c - 1) > 0.015 || ab(sa - 1) > 0.015) tone = sprintf("eq=gamma=%.3f:contrast=%.3f:saturation=%.3f", g, c, sa)
+      }
+      # ---- grain after a strong clean-up (stops the waxy look)
+      gr = ""
+      t = GR
+      if (t == "on" || (t == "auto" && dn >= 3 && L >= 2)) gr = (ISIMG ? "noise=alls=1.5:allf=u" : "noise=alls=2:allf=t")
+      info = sprintf("noise %.1f, block artefacts x%.2f, softness %.2f, brightness %d, saturation %d  ->", N, B, S, YA, SA)
+      n = 0
+      if (db > 0) { info = info " deblock(" db ")"; n++ }
+      if (dn > 0) { info = info " denoise(" dn ")"; n++ }
+      if (sf != 1 || explicit) { info = info sprintf(" enlarge %dx%d -> %dx%d", W, H, ow, oh); n++ }
+      if (cas >= 0.08) { info = info sprintf(" sharpen(%.2f)", cas); n++ }
+      if (cl > 0) { info = info sprintf(" clarity(%.2f)", cl); n++ }
+      if (tone != "") { info = info " tone/colour"; n++ }
+      if (gr != "") { info = info " grain"; n++ }
+      if (FPS != "" && !ISIMG) { info = info " fps->" FPS; n++ }
+      if (n == 0) info = info " nothing needed (the material is clean)"
+      print "PRE " pre; print "UP " up; print "DET " det; print "TONE " tone; print "GRAIN " gr; print "OUT " ow " " oh; print "SF " sf; print "INFO " info
+    }')
+  if [[ $out == ERR* ]]; then err "${out#ERR }"; return 1; fi
+  EN_PRE=""; EN_UP=""; EN_DET=""; EN_TONE=""; EN_GRAINF=""; EN_PLAN=""
+  while read -r line; do
+    case $line in
+      "PRE "*) EN_PRE=${line#PRE };; "UP "*) EN_UP=${line#UP };; "DET "*) EN_DET=${line#DET };; "TONE "*) EN_TONE=${line#TONE };;
+      "GRAIN "*) EN_GRAINF=${line#GRAIN };; "OUT "*) read -r EN_OUTW EN_OUTH <<<"${line#OUT }";; "SF "*) EN_SF=${line#SF };; "INFO "*) EN_PLAN=${line#INFO };;
+    esac
+  done <<<"$out"
+  return 0
+}
+enh_chain() {   # the whole classic chain (pre + enlarge + detail + tone + grain) as one filter string
+  local p=() x
+  for x in "$EN_PRE" "$EN_UP" "$EN_DET" "$EN_TONE" "$EN_GRAINF"; do [[ -n $x ]] && p+=("$x"); done
+  (IFS=,; printf '%s' "${p[*]}")
+}
+enh_ai_find() {   # -> EN_AI_KIND ; rc 0 = an AI upscaler can be used
+  local b
+  EN_AI_KIND=""
+  [[ $ENH_ENGINE == classic ]] && return 1
+  if [[ -n $ENH_AI_CMD ]]; then EN_AI_KIND=custom; return 0; fi
+  if [[ $ENH_ENGINE == ai ]] && ai_has_engine && ai_has_model "$AI_MODEL"; then EN_AI_KIND=vcsr; return 0; fi
+  for b in realesrgan-ncnn-vulkan realsr-ncnn-vulkan waifu2x-ncnn-vulkan; do
+    command -v "$b" >/dev/null 2>&1 && { EN_AI_KIND=$b; return 0; }
+  done
+  return 1
+}
+enh_ai_run() {   # $1 folder with pictures $2 folder for the enlarged ones $3 wanted factor -> EN_AI_FACTOR ; rc 0 ok
+  local c tile rc
+  case $EN_AI_KIND in
+    vcsr)
+      EN_AI_FACTOR=4; ai_model_info "$AI_MODEL"
+      tile=$AI_TILE; (( tile > 0 )) || { [[ $AI_MODEL == lite ]] && tile=128 || tile=96; }
+      "$(ai_dir)/bin/vc_sr" -m "$(ai_dir)/models/$AI_MF" -t "$tile" -j "$AI_THREADS" -i "$1" -o "$2" 2>>"$LOG" | while IFS= read -r c; do
+        [[ $c == PROGRESS* ]] && { set -- $c; printf '\r  AI: %s / %s  (%s s each)   ' "$2" "$3" "$4" >&2; }
+      done
+      rc=${PIPESTATUS[0]}; printf '\r\033[K' >&2
+      return "$rc";;
+    realesrgan-ncnn-vulkan) EN_AI_FACTOR=4; realesrgan-ncnn-vulkan -i "$1" -o "$2" -n "${ENH_AI_MODEL:-realesrgan-x4plus}" -s 4 -f png >>"$LOG" 2>&1;;
+    realsr-ncnn-vulkan)     EN_AI_FACTOR=4; realsr-ncnn-vulkan -i "$1" -o "$2" -s 4 -f png >>"$LOG" 2>&1;;
+    waifu2x-ncnn-vulkan)    EN_AI_FACTOR=2; waifu2x-ncnn-vulkan -i "$1" -o "$2" -n 1 -s 2 -f png >>"$LOG" 2>&1;;
+    custom)
+      EN_AI_FACTOR=$(awk -v s="$3" 'BEGIN{ printf "%d", (s > int(s) ? int(s) + 1 : int(s)) }'); (( EN_AI_FACTOR < 2 )) && EN_AI_FACTOR=2
+      c=${ENH_AI_CMD//\{indir\}/\"$1\"}; c=${c//\{outdir\}/\"$2\"}; c=${c//\{scale\}/$EN_AI_FACTOR}
+      eval "$c" >>"$LOG" 2>&1;;
+    *) return 1;;
+  esac
+}
+enh_prepare() {   # $1 video -> ENH_VF  (the classic engine, inside the normal encode). rc 0 ok, 2 error
+  local src=$1
+  ENH_VF=""; ENH_D=$(mktemp -d) || return 2
+  EN_W=$SRC_W; EN_H=$SRC_H; DUR=${DUR:-$EDUR}
+  if enh_analyze "$src" 0; then :; else warn "  Could not measure the video - using the defaults."; fi
+  enh_plan 0 0 || { rm -rf -- "$ENH_D"; ENH_D=""; return 2; }
+  ENH_VF=$(enh_chain)
+  info "  $EN_PLAN"
+  rm -rf -- "$ENH_D"; ENH_D=""
+  return 0
+}
+enh_defaults() {   # the dedicated tool keeps the quality (explicit options still win)
+  CODEC=x264; CRF=15; SPEED=medium; HEIGHT=0; FPS=0; AUDIO=copy; TARGET_MB=0; SUFFIX="_enhanced"; PRESET_NAME="enhance"
+  DENOISE=0; AUTOCROP=0
+  [[ -z $SUB_FILE ]] && SUB_MODE=off
+}
+enh_image_one() {   # $1 picture -> <name>_enhanced.<ext>
+  local src=$1 name base ext fmt dst dir in_sz out_sz t0=$SECONDS vf ai=0 w1 w2 rc=0 q=() od
+  name=$(basename -- "$src"); ext=${name##*.}; ext=${ext,,}; base=${name%.*}
+  in_sz=$(fsize "$src")
+  ENH_D=$(mktemp -d) || { err "Cannot create temp dir."; return 1; }
+  if ! enh_probe_img "$src"; then
+    err "Cannot read: $name"; add_result "$name" "-" "-" "-" "-" "FAILED (unreadable)" "$src" ""; tally fail; rm -rf -- "$ENH_D"; ENH_D=""; return 1
+  fi
+  DUR=0
+  printf '  %s%dx%d  %s%s\n' "$C_D" "$EN_W" "$EN_H" "$(human "$in_sz")" "$C_0"
+  enh_analyze "$src" 1 || warn "  Could not measure the picture - using the defaults."
+  enh_ai_find && ai=1
+  if (( ai )) && (( EN_W * EN_H > 2500000 )); then warn "  This picture is already large ($(( EN_W * EN_H / 1000000 )) MP): the AI would need too much memory - using the classic engine."; ai=0; fi
+  enh_plan 1 "$ai" || { add_result "$name" "$(human "$in_sz")" "-" "-" "-" "FAILED (plan)" "$src" ""; tally fail; rm -rf -- "$ENH_D"; ENH_D=""; return 1; }
+  if (( ai )) && awk -v s="$EN_SF" 'BEGIN{ exit !(s >= 1.5) }'; then info "  Engine: $EN_AI_KIND (AI) + the classic finishing"; else ai=0; enh_plan 1 0 >/dev/null; fi
+  info "  $EN_PLAN"
+  if (( ENH_ANALYZE_ONLY )); then rm -rf -- "$ENH_D"; ENH_D=""; return 0; fi
+  case ${ENH_IMGFMT:-same} in
+    same) case $ext in jpg|jpeg) fmt=jpg;; webp) fmt=webp;; png) fmt=png;; *) fmt=png;; esac;;
+    jpg|jpeg) fmt=jpg;; webp) fmt=webp;; *) fmt=png;;
+  esac
+  dir=${OUTDIR:-$(dirname -- "$src")}; mkdir -p "$dir"
+  dst=$(unique_file "$dir" "${base}_enhanced" "$fmt")
+  case $fmt in
+    jpg)  q=(-q:v 1 -qmin 1 -qmax 2 -pix_fmt yuvj444p);;
+    webp) q=(-c:v libwebp -quality 97 -compression_level 6);;
+    *)    q=(-compression_level 6);;
+  esac
+  if (( ai )); then
+    mkdir -p "$ENH_D/in" "$ENH_D/out"
+    vf=${EN_PRE:-null}
+    ffmpeg -nostdin -v error -y -i "$src" -vf "$vf" -frames:v 1 "$ENH_D/in/p.png" 2>>"$LOG" || rc=1
+    (( rc == 0 )) && { enh_ai_run "$ENH_D/in" "$ENH_D/out" "$EN_SF" || rc=1; }
+    [[ -s $ENH_D/out/p.png ]] || rc=1
+    if (( rc == 0 )); then
+      vf=$(awk -v w="$EN_OUTW" -v h="$EN_OUTH" 'BEGIN{ printf "scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int", w, h }')
+      local x; for x in "$EN_DET" "$EN_TONE" "$EN_GRAINF"; do [[ -n $x ]] && vf+=",$x"; done
+      ffmpeg -nostdin -v error -y -i "$ENH_D/out/p.png" -vf "$vf" -frames:v 1 "${q[@]}" "$dst" 2>>"$LOG" || rc=1
+    else
+      warn "  The AI upscaler did not produce a picture - using the classic engine."
+      ai=0; enh_plan 1 0 >/dev/null
+    fi
+  fi
+  if (( ! ai )); then
+    rc=0; vf=$(enh_chain); [[ -n $vf ]] || vf=null
+    ffmpeg -nostdin -v error -y -i "$src" -vf "$vf" -frames:v 1 "${q[@]}" "$dst" 2>>"$LOG" || rc=1
+  fi
+  rm -rf -- "$ENH_D"; ENH_D=""
+  if (( rc != 0 )) || [[ ! -s $dst ]]; then
+    err "  Failed: $name (see the log)"; rm -f -- "$dst"
+    add_result "$name" "$(human "$in_sz")" "-" "-" "-" "FAILED" "$src" ""; tally fail; return 1
+  fi
+  out_sz=$(fsize "$dst")
+  ok "$(basename -- "$dst")  $(human "$in_sz") -> $(human "$out_sz")   ${EN_OUTW}x${EN_OUTH}"
+  add_result "$name" "$(human "$in_sz")" "$(human "$out_sz")" "${EN_OUTW}x${EN_OUTH}" "$(fmt_time $(( SECONDS - t0 )))" "OK" "$src" "$dst"
+  tally ok "$in_sz" "$out_sz"
+  return 0
+}
+enh_true_fps() {   # $1 video -> pictures per second really shown in the chosen part (from the time stamps; "" = unknown)
+  ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 -- "$1" 2>/dev/null | awk -F, -v a="${TRIM_START:-0}" -v len="$EDUR" '
+    $1 ~ /^-?[0-9]+(\.[0-9]+)?$/ { T[++n] = $1 + 0; if (n == 1 || $1 + 0 < z) z = $1 + 0 }
+    END { for (i = 1; i <= n; i++) { t = T[i] - z; if (t < a - 0.0005 || t >= a + len) continue; c++; if (c == 1 || t < mn) mn = t; if (c == 1 || t > mx) mx = t }
+          if (c > 1 && mx > mn) printf "%.6f", (c - 1) / (mx - mn) }'
+}
+enh_ai_video() {   # $1 video: frames -> AI upscaler -> encode (with the classic finishing and the original audio)
+  local src=$1 name base dst dir in_sz out_sz t0=$SECONDS nfr fps rc=0 vf x
+  name=$(basename -- "$src"); base=${name%.*}; in_sz=$(fsize "$src")
+  probe "$src" || { err "Cannot read: $name"; add_result "$name" "-" "-" "-" "-" "FAILED (unreadable)" "$src" ""; tally fail; return 1; }
+  calc_edur || { err "Trim range is outside the video."; tally fail; return 1; }
+  EN_W=$SRC_W; EN_H=$SRC_H; DUR=${DUR:-$EDUR}
+  fps=$(enh_true_fps "$src")          # the real average rate: keeps the length of variable-rate phone videos (in any container)
+  awk -v f="${fps:-0}" 'BEGIN{ exit !(f > 0) }' || fps=$SRC_FPS
+  nfr=$(awk -v d="$EDUR" -v f="$fps" 'BEGIN{ printf "%d", d * f + 0.5 }')
+  if (( nfr > ENH_AI_MAXFRAMES )); then
+    warn "  $nfr pictures: too many for the frame-by-frame AI route (limit $ENH_AI_MAXFRAMES, --enhance-ai-max). Cut with -S / -E, or use --enhance-engine classic."
+    add_result "$name" "$(human "$in_sz")" "-" "-" "-" "SKIPPED (too long for AI)" "$src" ""; return 0
+  fi
+  ENH_D=$(mktemp -d) || return 1
+  mkdir -p "$ENH_D/in" "$ENH_D/out"
+  enh_analyze "$src" 0 || warn "  Could not measure the video - using the defaults."
+  enh_plan 0 1 || { rm -rf -- "$ENH_D"; ENH_D=""; return 1; }
+  info "  Engine: $EN_AI_KIND (AI) + the classic finishing"; info "  $EN_PLAN"
+  local free need; free=$(free_bytes "$ENH_D"); need=$(awk -v n="$nfr" -v w="$EN_W" -v h="$EN_H" 'BEGIN{ printf "%.0f", n * w * h * 20 }')
+  if (( free > 0 && free < need )); then
+    warn "  Not enough free space for the AI route: about $(human "$need") needed, $(human "$free") free. Cut the clip with -S / -E."
+    rm -rf -- "$ENH_D"; ENH_D=""; add_result "$name" "$(human "$in_sz")" "-" "-" "-" "SKIPPED (no space for AI)" "$src" ""; return 0
+  fi
+  info "  Step 1/3: taking the pictures out ($nfr) - this needs disk space: about $(( nfr * EN_W * EN_H / 400000 )) MB ..."
+  ffmpeg -nostdin -v error -y "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -vf "${EN_PRE:-null},setpts=N/(30*TB)" "${FPSMODE_OPT[@]}" "$ENH_D/in/%08d.png" 2>>"$LOG" || rc=1
+  if (( rc == 0 )); then
+    local t1 t2 est ans
+    mkdir -p "$ENH_D/p_in" "$ENH_D/p_out"; cp -f -- "$ENH_D/in/00000001.png" "$ENH_D/p_in/"
+    t1=$(date +%s.%N); enh_ai_run "$ENH_D/p_in" "$ENH_D/p_out" "$EN_SF" || rc=1; t2=$(date +%s.%N)
+    est=$(awk -v a="$t1" -v b="$t2" -v n="$nfr" 'BEGIN{ printf "%d", (b - a) * n }')
+    rm -rf -- "$ENH_D/p_in" "$ENH_D/p_out"
+    if (( rc == 0 )); then
+      info "  One picture took about $(awk -v a="$t1" -v b="$t2" 'BEGIN{ printf "%.1f", b - a }') s  ->  about $(( est / 60 + 1 )) min for all $nfr pictures (and about $(( nfr * EN_W * EN_H * 16 / 1000000 )) MB of temporary space)."
+      if (( est > ENH_AI_MAXMIN * 60 )); then
+        warn "  That is longer than the limit of $ENH_AI_MAXMIN min (--enhance-ai-limit). Cut the clip with -S / -E, or use the lite model, or the classic engine."
+        rm -rf -- "$ENH_D"; ENH_D=""; add_result "$name" "$(human "$in_sz")" "-" "-" "-" "SKIPPED (AI too slow here)" "$src" ""; return 0
+      fi
+      if (( est > 600 && ! AUTO )) && is_tty; then ans=$(ask "Continue? (y/n)" "y"); [[ ${ans,,} == y* ]] || { rm -rf -- "$ENH_D"; ENH_D=""; return 0; }; fi
+      info "  Step 2/3: the AI works (this is the slow part) ..."
+      enh_ai_run "$ENH_D/in" "$ENH_D/out" "$EN_SF" || rc=1
+    fi
+  fi
+  (( rc == 0 )) && [[ -s $ENH_D/out/00000001.png ]] || rc=1
+  if (( rc == 0 )); then
+    info "  Step 3/3: putting the video together ..."
+    dir=${OUTDIR:-$(dirname -- "$src")}; mkdir -p "$dir"; dst=$(unique_file "$dir" "${base}_enhanced" mp4)
+    vf=$(awk -v w="$EN_OUTW" -v h="$EN_OUTH" 'BEGIN{ printf "scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int", w, h }')
+    for x in "$EN_DET" "$EN_TONE" "$EN_GRAINF"; do [[ -n $x ]] && vf+=",$x"; done
+    vf+=",format=yuv420p"
+    local -a aa=(-c:a copy)
+    case $SRC_ACODEC in ""|aac|mp3|ac3|eac3|alac|opus) ;; *) aa=(-c:a aac -b:a 192k);; esac
+    ffmpeg -nostdin -v error -y -framerate "$fps" -i "$ENH_D/out/%08d.png" "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -map "1:a?" -vf "$vf" \
+      -c:v libx264 -crf "$CRF" -preset "$SPEED" "${aa[@]}" -shortest -movflags +faststart "$dst" 2>>"$LOG" || rc=1
+  fi
+  rm -rf -- "$ENH_D"; ENH_D=""
+  if (( rc != 0 )) || [[ ! -s $dst ]]; then
+    err "  The AI route failed for $name (see the log)."; [[ -n $dst ]] && rm -f -- "$dst"
+    add_result "$name" "$(human "$in_sz")" "-" "-" "-" "FAILED (AI)" "$src" ""; tally fail; return 1
+  fi
+  out_sz=$(fsize "$dst")
+  ok "$(basename -- "$dst")  $(human "$in_sz") -> $(human "$out_sz")   ${EN_OUTW}x${EN_OUTH}"
+  add_result "$name" "$(human "$in_sz")" "$(human "$out_sz")" "${EN_OUTW}x${EN_OUTH}" "$(fmt_time $(( SECONDS - t0 )))" "OK" "$src" "$dst"
+  tally ok "$in_sz" "$out_sz"
+  return 0
+}
+enh_is_image() {   # $1 path
+  local e=${1##*.}; e=${e,,}
+  case $e in jpg|jpeg|png|webp|bmp|tif|tiff|gif) [[ $e == gif ]] && return 1; return 0;; esac
+  return 1
+}
+enh_run() {   # the files on the command line: pictures one by one, videos through the encoder (or the AI route)
+  local f imgs=() vids=() n i=0 useai=0
+  for f in "$@"; do if enh_is_image "$f"; then imgs+=("$f"); else vids+=("$f"); fi; done
+  mkdir -p "$CONF_DIR"; : > "$LOG"
+  RESULTS=(); N_OK=0; N_FAIL=0; TOTAL_IN=0; TOTAL_OUT=0; BATCH_T0=$SECONDS
+  detect_ff_caps
+  [[ $ENH_PRESET == ai && $ENH_ENGINE == auto ]] && ENH_ENGINE=ai
+  if [[ $ENH_ENGINE == ai ]] && (( ! ENH_ANALYZE_ONLY )) && ! enh_ai_find; then
+    ai_ensure && enh_ai_find || { err "The AI engine is not available."; return 1; }
+  fi
+  if (( ${#imgs[@]} )); then
+    n=${#imgs[@]}
+    for f in "${imgs[@]}"; do i=$(( i + 1 )); printf '\n%s[%d/%d] %s%s\n' "$C_B" "$i" "$n" "$(trunc "$(basename -- "$f")")" "$C_0"; enh_image_one "$f"; done
+  fi
+  if (( ${#vids[@]} )); then
+    if [[ $ENH_ENGINE == ai || $ENH_ENGINE == auto ]] && enh_ai_find && [[ $ENH_SCALE != none ]] && [[ $ENH_PRESET != clean && $ENH_PRESET != crisp ]]; then useai=1; fi
+    if [[ $ENH_ENGINE == ai ]] && (( ! useai )); then err "--enhance-engine ai: no AI upscaler found (realesrgan-ncnn-vulkan, realsr-ncnn-vulkan, waifu2x-ncnn-vulkan) and no --enhance-ai-cmd."; return 1; fi
+    if (( useai && ! ENH_ANALYZE_ONLY )); then
+      n=${#vids[@]}; i=0
+      for f in "${vids[@]}"; do i=$(( i + 1 )); printf '\n%s[%d/%d] %s%s\n' "$C_B" "$i" "$n" "$(trunc "$(basename -- "$f")")" "$C_0"; enh_ai_video "$f"; done
+    else
+      SELECTED=("${vids[@]}")
+      if (( ENH_ANALYZE_ONLY )); then
+        for f in "${vids[@]}"; do printf '\n%s== %s ==%s\n' "$C_B" "$(basename -- "$f")" "$C_0"; probe "$f" && { EDUR=$DUR; ENH_MODE=1; enh_prepare "$f"; }; done
+        return 0
+      fi
+      run_batch; return $?
+    fi
+  fi
+  print_summary
+  (( N_FAIL == 0 ))
+}
+enh_tool_one() {   # menu tool: one picture or video with questions
+  local sv_eng sv_am src t sv_m sv_p sv_l sv_s sv_x sv_c sv_q sv_sp sv_h sv_f sv_a sv_t sv_pn sv_par sv_sub sv_ac sv_dn sv_n sv_sel
+  pick_target || return 1; src=$PICK_RESULT
+  echo " 1) auto      - looks at it and fixes only what it needs (recommended)"
+  echo " 2) restore   - old / low-quality / compressed material: stronger clean-up"
+  echo " 3) upscale   - make it bigger (2x) and sharp"
+  echo " 4) crisp     - more detail and clarity"
+  echo " 5) clean     - only remove noise and block artefacts, nothing else"
+  echo " 6) AI        - Real-ESRGAN (open source AI; downloads and builds itself the first time)"
+  t=$(ask "Which mode" "1")
+  sv_m=$ENH_MODE; sv_p=$ENH_PRESET; sv_l=$ENH_LEVEL; sv_s=$ENH_SCALE
+  sv_c=$CODEC; sv_q=$CRF; sv_sp=$SPEED; sv_h=$HEIGHT; sv_f=$FPS; sv_a=$AUDIO; sv_t=$TARGET_MB; sv_x=$SUFFIX; sv_pn=$PRESET_NAME; sv_par=$PARALLEL_JOBS
+  sv_sub=$SUB_MODE; sv_ac=$AUTOCROP; sv_dn=$DENOISE; sv_sel=("${SELECTED[@]}")
+  sv_eng=$ENH_ENGINE; sv_am=$AI_MODEL
+  case $t in 2) ENH_PRESET=restore;; 3) ENH_PRESET=upscale;; 4) ENH_PRESET=crisp;; 5) ENH_PRESET=clean;; 6) ENH_PRESET=ai; ENH_ENGINE=ai
+    echo " Model:  1) lite (fast)   2) standard (best quality, slow)   3) art (drawings / anime)"
+    case $(ask "Which model" "1") in 2) AI_MODEL=standard;; 3) AI_MODEL=art;; *) AI_MODEL=lite;; esac;; *) ENH_PRESET=auto;; esac
+  [[ $ENH_PRESET == auto || $ENH_PRESET == restore ]] && { t=$(ask "Enlarge it?  (auto / none / 2x / 3x / 4x / 1080p / 2160p)" "auto"); ENH_SCALE=${t:-auto}; [[ $ENH_SCALE == auto ]] && ENH_SCALE=""; }
+  enh_defaults; PARALLEL_JOBS=1; ENH_MODE=1
+  enh_run "$src"; sv_n=$?
+  ENH_MODE=$sv_m; ENH_PRESET=$sv_p; ENH_LEVEL=$sv_l; ENH_SCALE=$sv_s; ENH_ENGINE=$sv_eng; AI_MODEL=$sv_am
+  CODEC=$sv_c; CRF=$sv_q; SPEED=$sv_sp; HEIGHT=$sv_h; FPS=$sv_f; AUDIO=$sv_a; TARGET_MB=$sv_t; SUFFIX=$sv_x; PRESET_NAME=$sv_pn; PARALLEL_JOBS=$sv_par
+  SUB_MODE=$sv_sub; AUTOCROP=$sv_ac; DENOISE=$sv_dn; SELECTED=("${sv_sel[@]}")
+  return $sv_n
+}
+
 # ================================================================ SELF-TEST (v3.3)
 # vc --selftest [full]   Tests vc on THIS phone with tiny synthetic files (nothing of yours is touched;
 # its own temporary home/config is used). Quick = core features (~1 min), full = also parallel +
@@ -7949,16 +9043,27 @@ SELF=$(readlink -f -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null)
 _stv()  { local t=(); tool_have timeout && t=(timeout -k 5 "${ST_TMO:-300}"); "${t[@]}" env HOME="$ST_H" XDG_CONFIG_HOME="$ST_C" TERM="${TERM:-xterm}" bash "$SELF" "$@" </dev/null; }
 _stv2() { local t=(); tool_have timeout && t=(timeout -k 5 "${ST_TMO:-300}"); "${t[@]}" env HOME="$ST_H" XDG_CONFIG_HOME="$ST_C2" TERM="${TERM:-xterm}" bash "$SELF" "$@" </dev/null; }
 ST_NOTE=""
-_st() {   # _st "name" function [args]  (function returns 0 = pass, 99 = skipped, else fail)
-  local name=$1 s=$SECONDS rc
+_st() {   # _st "name" function [args]  (function returns 0 = pass, 99 = skipped, else fail). Every test has its own time limit (ST_EACH seconds, default 420).
+  local name=$1 s=$SECONDS rc pid dog lim=${ST_EACH:-420}
   shift
   printf '  %-44s ' "$name"
-  ST_NOTE=""
-  { echo "=== $name"; "$@"; } >>"$ST_LOG" 2>&1 </dev/null; rc=$?
+  ST_NOTE=""; rm -f -- "$ST_LOG.note"
+  # job control makes every background job a process group of its own: on a timeout the WHOLE group (ffmpeg and anything it started) is stopped
+  set -m
+  ( { echo "=== $name"; "$@"; rc=$?; printf '%s' "$ST_NOTE" > "$ST_LOG.note"; exit "$rc"; } >>"$ST_LOG" 2>&1 </dev/null ) 2>/dev/null &
+  pid=$!
+  ( sleep "$lim"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  dog=$!
+  set +m
+  wait_pid "$pid"; rc=$?
+  kill -TERM -- "-$dog" 2>/dev/null; kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
+  kill -KILL -- "-$pid" 2>/dev/null          # anything the test left behind
+  [[ -s $ST_LOG.note ]] && ST_NOTE=$(<"$ST_LOG.note")
+  (( rc == 143 || rc == 137 )) && { ST_NOTE="stopped after ${lim}s"; echo "TIMEOUT after ${lim}s: $name" >> "$ST_LOG"; }
   case $rc in
     0)  printf '%sPASS%s  %ds%s\n' "$C_G" "$C_0" $(( SECONDS - s )) "${ST_NOTE:+   ($ST_NOTE)}"; ST_OK=$(( ST_OK + 1 ));;
     99) printf '%sskip%s\n' "$C_Y" "$C_0"; ST_SKIP=$(( ST_SKIP + 1 ));;
-    *)  printf '%sFAIL%s  %ds\n' "$C_R" "$C_0" $(( SECONDS - s )); ST_BAD=$(( ST_BAD + 1 )); ST_FAILED+=("$name");;
+    *)  printf '%sFAIL%s  %ds%s\n' "$C_R" "$C_0" $(( SECONDS - s )) "${ST_NOTE:+   ($ST_NOTE)}"; ST_BAD=$(( ST_BAD + 1 )); ST_FAILED+=("$name");;
   esac
 }
 _stc_syntax()  { bash -n "$SELF"; }
@@ -7966,7 +9071,7 @@ _stc_funcs()   {
   local f miss=0
   for f in "${W6W_REQUIRED[@]}" compress_file repair_file quickfix_file run_batch par_batch queue_run find_videos extract_frames \
            preset_race repair_lab setup_run auto_tune probe diag_probe build_vf build_venc build_aenc selftest \
-           have_filter fs_prepare fs_install fs_detect fs_track_run fs_awk_write fs_make_preview logo_caps logo_detect_core logo_detect_fixed logo_detect_moving logo_present logo_ncc_scan logo_edge_find logo_pattern_ncc logo_autorefine logo_regions logo_graph \
+           have_filter ai_install ai_ensure ai_get_model ai_status enh_analyze enh_plan enh_prepare enh_image_one enh_run fs_prepare fs_install fs_detect fs_track_run fs_awk_write fs_make_preview logo_caps logo_detect_core logo_detect_fixed logo_detect_moving logo_present logo_ncc_scan logo_edge_find logo_pattern_ncc logo_autorefine logo_regions logo_graph \
            logo_make_preview logo_edit_one logo_refine logo_prepare logo_install \
            sub_embed_soft sub_embed_core sub_inspect sub_text_utf8 sub_stage_text sub_is_utf8 sub_cp_to_utf8 sub_cp_table sub_awk_ok sub_has_iconv sub_lang_norm mkv_sub_copy_args free_bytes; do
     declare -F "$f" >/dev/null || { echo "MISSING function: $f"; miss=1; }
@@ -8080,6 +9185,32 @@ _stc_frame() {   # a TV filmed by a shaking camera: "isolate" must make the scre
   echo "crop result size: $q"
   [[ $q =~ ^[0-9]+,[0-9]+$ ]]
 }
+_stc_enhance() {   # a damaged picture and a damaged video go through the enhancer: right size, and not worse than a plain enlargement
+  have_filter cas && have_filter dctdnoiz && have_filter hqdn3d && have_filter deblock && have_filter signalstats && have_filter unsharp || return 99
+  local d=$ST_O/en hr="$ST_O/en/hr.png" lr="$ST_O/en/lr.jpg" o w h a b
+  mkdir -p "$d" || return 1
+  # a detailed original, then a half-size, noisy, jpeg-compressed copy of it
+  ffmpeg -nostdin -v error -y -f lavfi -i "mandelbrot=s=640x360:end_scale=0.3,format=rgb24" -frames:v 1 "$hr" || return 1
+  ffmpeg -nostdin -v error -y -i "$hr" -vf "scale=320:180:flags=area,noise=alls=6:allf=t+u" -q:v 8 "$lr" || return 1
+  _stv --enhance --enhance-scale 2x --enhance-format png -y -o "$d/o" "$lr" || { echo "the enhancer failed on the picture"; return 1; }
+  o=$d/o/lr_enhanced.png
+  [[ -s $o ]] || { echo "no output picture"; return 1; }
+  read -r w h < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$o" | tr ',' ' ')
+  [[ $w == 640 && $h == 360 ]] || { echo "wrong size ${w}x${h}"; return 1; }
+  ffmpeg -nostdin -v error -y -i "$lr" -vf "scale=640:360:flags=lanczos" "$d/plain.png" || return 1
+  a=$(ffmpeg -nostdin -i "$o" -i "$hr" -lavfi "[0:v]format=gbrp[x];[1:v]format=gbrp[y];[x][y]ssim" -f null - 2>&1 | grep -o "All:[0-9.]*" | tail -1); a=${a#All:}
+  b=$(ffmpeg -nostdin -i "$d/plain.png" -i "$hr" -lavfi "[0:v]format=gbrp[x];[1:v]format=gbrp[y];[x][y]ssim" -f null - 2>&1 | grep -o "All:[0-9.]*" | tail -1); b=${b#All:}
+  ST_NOTE="SSIM enhanced $a  plain $b"
+  echo "picture: SSIM against the original - enhancer $a, plain enlargement $b"
+  awk -v a="$a" -v b="$b" 'BEGIN{ exit !(a + 0.015 >= b) }' || return 1
+  # a small noisy video
+  ffmpeg -nostdin -v error -y -f lavfi -i "mandelbrot=s=320x180:r=25:end_scale=0.4,format=yuv420p,noise=alls=8:allf=t+u" -t 2 -c:v libx264 -crf 24 -preset ultrafast "$d/v.mp4" || return 1
+  _stv --enhance --enhance-scale 2x -y -o "$d/ov" "$d/v.mp4" || { echo "the enhancer failed on the video"; return 1; }
+  [[ -s $d/ov/v_enhanced.mp4 ]] || { echo "no output video"; return 1; }
+  read -r w h < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$d/ov/v_enhanced.mp4" | tr ',' ' ')
+  echo "video: ${w}x${h}"
+  [[ $w == 640 && $h == 360 ]]
+}
 _stc_logo_moving() {
   have_filter removelogo && have_filter tmedian && have_filter alphamerge && have_filter movie && have_filter geq || return 99
   local c="$ST_S/mv_clean.mp4" l="$ST_S/mv_logo.mp4" out r f key on
@@ -8107,6 +9238,86 @@ _stc_logo_moving() {
   done
   ST_NOTE="3 places, worst SSIM $worst"
   (( ok ))
+}
+_stc_awk() {   # the built-in awk programs load and run (a name clash once broke the whole frame tracker)
+  local d="$ST_O/awk" o rc
+  mkdir -p "$d"; fs_awk_write "$d"
+  awk 'BEGIN{ for (y = 0; y < 36; y++) { l = ""; for (x = 0; x < 64; x++) l = l "100 "; print l } }' > "$d/in.txt"
+  o=$(awk -v AW=64 -v AH=36 -v MODE=detect -f "$d/fs_track.awk" "$d/in.txt"); rc=$?
+  echo "tracker: rc=$rc $o"; [[ $o == "Q none" ]] || return 1
+  printf 'T %d 100 60 300 60 300 200 100 200 1\n' 0 1 2 | awk -v SX=1 -v SY=1 -v W=480 -v H=270 -v FPS=25 -v MODE=crop -v BG=black -v SMOOTH=0 -v INSET=0 -v MARGIN= -v ASPECT= -v INFO="$d/info.txt" -f "$d/fs_paths.awk" | grep -q perspective
+}
+_stc_frame_modes() {   # the other frame modes on the same shaking TV
+  local v="$ST_S/fs_tv.mp4" m d="$ST_O/fsm"
+  [[ -s $v ]] || return 99
+  for m in lock inplace global; do _stv --frame-stab "$m" -y -o "$d/$m" "$v" || { echo "mode $m failed"; return 1; }; [[ -s $d/$m/fs_tv_stab.mp4 ]] || return 1; done
+  have_enc libvpx-vp9 || return 0
+  _stv --frame-stab isolate --frame-bg alpha -y -o "$d/a" "$v" || return 1
+  [[ -s $d/a/fs_tv_stab.webm ]]
+}
+_stw_craft() {   # $1 out  $2 format flag (01 = old 8-byte salt, 03 = new)  $3 manifest line -> a .w6w with password "pw"
+  local d="$ST_O/craft" sl=8
+  rm -rf -- "$d"; mkdir -p "$d"; [[ $2 == 03 ]] && sl=16
+  printf 'W6W-MANIFEST 1\ncreated=x\ncomment=\ncount=1\n%s\n' "$3" > "$d/W6W.MANIFEST"; echo hi > "$d/e001"
+  ( W6W_SECRET=pw; salt=$(w6w_hex_rand "$sl"); iv=$(w6w_hex_rand 16); w6w_derive "$salt" 600000 || exit 1
+    { printf 'W6W1P'; w6w_hex2bin "$2"; printf '\0\0'; w6w_hex2bin "$salt"; w6w_hex2bin "$iv"; } > "$1"
+    ( cd "$d" && tar -cf - W6W.MANIFEST e001 ) | openssl enc -aes-256-cbc -K "$W6W_KEY" -iv "$iv" >> "$1"
+    w6w_hex2bin "$(openssl dgst -sha256 -mac HMAC -macopt "hexkey:$W6W_MK" -binary < "$1" | od -An -v -tx1 | tr -d ' \n')" >> "$1" )
+}
+_stc_w6w_legacy() {
+  _stw_need || return 99
+  _stw_craft "$ST_O/old.w6w" 01 'E|1|text|txt|raw|3|0|0|0||old.txt' || return 1
+  W6W_PASSWORD=pw _stv --w6w extract "$ST_O/old.w6w" -o "$ST_O/oldx" || return 1
+  [[ $(cat "$ST_O/oldx/old.txt") == hi ]]
+}
+_stc_w6w_hostile() {   # manifests that try to run a command must be refused and run nothing
+  _stw_need || return 99
+  local line mark="$ST_O/PWNED"
+  for line in "E|a[\$(touch $mark)]|text|txt|raw|3|0|0|0||x" "E|1|text|txt|raw|3|0|a[\$(touch $mark)]|0||x" "E|1|text|txt|raw|a[\$(touch $mark)]|0|0|0||x"; do
+    _stw_craft "$ST_O/evil.w6w" 03 "$line" || return 1
+    if W6W_PASSWORD=pw _stv --w6w info "$ST_O/evil.w6w"; then echo "accepted: $line"; return 1; fi
+    W6W_PASSWORD=pw _stv --w6w convert "$ST_O/evil.w6w" -o "$ST_O/evx" && return 1
+    [[ -e $mark ]] && { echo "A COMMAND RAN"; return 1; }
+  done
+  return 0
+}
+_stc_ai() {   # [$1 model] - a REAL run of the installed AI engine (no argument: every installed model; skip when none)
+  local m n=0 d="$ST_O/ai" w
+  ai_has_engine || { [[ -n ${1:-} ]] && return 1; return 99; }
+  for m in ${1:-lite standard art}; do
+    ai_has_model "$m" || { [[ -n ${1:-} ]] && return 1; continue; }
+    mkdir -p "$d/$m/in"
+    ffmpeg -nostdin -v error -y -f lavfi -i testsrc2=size=64x48 -frames:v 1 "$d/$m/in/p.png" || return 1
+    AI_MODEL=$m; EN_AI_KIND=vcsr; enh_ai_run "$d/$m/in" "$d/$m/out" 4 || return 1
+    w=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$d/$m/out/p.png")
+    echo "model $m: 64x48 -> $w"; [[ $w == 256,192 ]] || return 1
+    n=$(( n + 1 ))
+  done
+  (( n > 0 )) || return 99
+  ST_NOTE="$n model(s)"
+}
+_stw_startvid() {   # a shaky-colour phone video whose logo is on screen from the first frame, then hops: -> $ST_O/ls/m.mp4
+  local f d="$ST_O/ls"
+  [[ -s $d/m.mp4 ]] && return 0
+  f=$(label_font) || return 1
+  mkdir -p "$d"
+  wm() { local e="enable='between(t,$3,$4-0.001)'"; printf "drawbox=x=$1:y=$2:w=22:h=22:color=white@0.7:t=4:$e,drawtext=fontfile=$f:text=TokTik:fontsize=22:fontcolor=white@0.7:x=$(( $1 + 28 )):y=$(( $2 + 1 )):$e,drawtext=fontfile=$f:text=user_w6w:fontsize=13:fontcolor=white@0.6:x=$1:y=$(( $2 + 28 )):$e"; }
+  ffmpeg -nostdin -v error -y -f lavfi -i "mandelbrot=s=360x640:r=15:start_scale=2.5:end_scale=0.3:inner=period" -t 20 \
+    -vf "format=yuv420p,noise=alls=4:allf=t,$(wm 16 40 0 4),$(wm 220 520 4 20)" -c:v libx264 -crf 18 -preset ultrafast "$d/m.mp4"
+}
+_stc_logo_start() {   # moving mode: a logo on screen from the first frame (bright background there) that later sits elsewhere
+  have_filter removelogo && have_filter tmedian && have_filter alphamerge && have_filter movie && have_filter drawtext || return 99
+  local o
+  _stw_startvid || return 99
+  o=$(_stv --delogo --logo-detect --logo-mode moving --logo-no-open "$ST_O/ls/m.mp4" 2>&1); echo "$o"
+  grep -qE 'top-left .*only at 0\.00-(3\.[5-9]|4\.)' <<<"$o" && grep -qE 'bottom-right .*only at (3\.[5-9]|4\.)' <<<"$o"
+}
+_stc_logo_start_fixed() {   # the same video in FIXED mode: the logo that is not at its place in the first picture must be found elsewhere
+  have_filter removelogo && have_filter tmedian && have_filter alphamerge && have_filter movie && have_filter drawtext || return 99
+  local o
+  _stw_startvid || return 99
+  o=$(_stv --delogo --logo-detect --logo-no-open "$ST_O/ls/m.mp4" 2>&1); echo "$o"
+  grep -qE 'top-left .*only at 0\.00-(3\.[5-9]|4\.)' <<<"$o"
 }
 _stc_diag()    { local o; o=$(_stv --diagnose "$ST_S/v.mp4" 2>&1); echo "$o"; [[ $o == *"Frame"* || $o == *"problem"* || $o == *"No sync"* || $o == *"Audio"* ]]; }
 _stc_quickfix() { cp "$ST_S/v.mp4" "$ST_S/q.mp4"; local o; o=$(_stv --quickfix "$ST_S/q.mp4" 2>&1); echo "$o"; [[ $o == *"verified"* ]]; }
@@ -8178,12 +9389,22 @@ selftest() {   # $1 quick (default) | full
   local mode=${1:-quick} wd ST_H ST_C ST_C2 ST_S ST_O ST_LOG t0=$SECONDS
   local ST_OK=0 ST_BAD=0 ST_SKIP=0
   local -a ST_FAILED=()
-  [[ $mode == quick || $mode == full ]] || { err "Use: vc --selftest [quick|full]"; return 1; }
+  [[ $mode == quick || $mode == full || $mode == ai ]] || { err "Use: vc --selftest [quick|full|ai]"; return 1; }
   tool_have ffmpeg || { err "ffmpeg is not installed - run: vc --setup"; return 1; }
   wd=$(mktemp -d) || return 1
   ST_H=$wd/home; ST_C=$wd/cfg; ST_C2=$wd/cfg2; ST_S=$wd/src; ST_O=$wd/out; ST_LOG=$wd/selftest.log
   mkdir -p "$ST_H" "$ST_C" "$ST_C2" "$ST_S" "$ST_O"
   printf '\n%s== vc self-test (%s) ==%s   vc %s\n' "$C_B" "$mode" "$C_0" "$VERSION"
+  if [[ $mode == ai ]]; then      # builds what is missing (network + a few minutes), then really runs every model
+    local m rc=0
+    mkdir -p "$CONF_DIR"; : > "$LOG"
+    for m in lite standard art; do
+      if ai_install "$m"; then _st "AI model $m (real 4x run)" _stc_ai "$m"; else ST_BAD=$(( ST_BAD + 1 )); fi
+    done
+    printf '\n  %d passed, %d failed\n' "$ST_OK" "$ST_BAD"
+    (( ST_BAD )) && { rc=1; cp -f -- "$ST_LOG" "$CONF_DIR/selftest.log" 2>/dev/null; info "  Details: $(pretty "$CONF_DIR/selftest.log")"; }
+    rm -rf -- "$wd"; return $rc
+  fi
   info "Tiny synthetic files in a temporary folder; your files and settings are not touched."
   _st "script syntax (bash -n)"             _stc_syntax
   _st "all required functions exist"        _stc_funcs
@@ -8194,6 +9415,7 @@ selftest() {   # $1 quick (default) | full
   _st "compress -> WebM (VP9 + Opus)"       _stc_compress webm
   _st "extract frames = exact frame count"  _stc_frames
   _st "logo removal (find + paint out)"     _stc_logo
+  _st "frame tracker programs load"         _stc_awk
   _st "diagnose"                            _stc_diag
   _st "quick fix (verified)"                _stc_quickfix
   _st "auto-repair (verified)"              _stc_repair
@@ -8204,11 +9426,18 @@ selftest() {   # $1 quick (default) | full
   _st ".w6w wrong key refused"              _stc_w6w_wrongkey
   _st ".w6w password mode (other phone)"    _stc_w6w_password
   _st ".w6w convert (video + subtitle)"     _stc_w6w_convert
+  _st ".w6w old format still opens"         _stc_w6w_legacy
+  _st ".w6w hostile file runs nothing"      _stc_w6w_hostile
   _st "subtitle encodings (no iconv needed)" _stc_sub_encodings
   _st "subtitles into MKV (nothing lost)"   _stc_subs_mkv
   if [[ $mode == full ]]; then
     _st "moving logo (3 hops, with timeline)" _stc_logo_moving
+    _st "logo on screen from the first frame" _stc_logo_start
+    _st "same, fixed mode (logo elsewhere at start)" _stc_logo_start_fixed
     _st "frame stabilizer (shaky TV -> still)" _stc_frame
+    _st "frame stabilizer (other modes)"    _stc_frame_modes
+    _st "AI engine, real run (if installed)" _stc_ai
+    _st "enhancer (picture + video, 2x)" _stc_enhance
     _st "parallel batch + screen rotation"  _stc_parallel
     _st "repair lab"                        _stc_lab
     _st "installer logic (fake packages)"   _stc_installer
@@ -8293,6 +9522,28 @@ main() {
       --frame-detail)  if (( $# >= 2 )); then FS_DETAIL=${2,,}; shift 2; else err "--frame-detail needs low | normal | high"; exit 1; fi;;
       --frame-detect)  FS_DETECT_ONLY=1; [[ -z $FS_MODE ]] && FS_MODE=crop; shift;;
       --frame-preview) FS_PREVIEW=1; shift;;
+      --enhance)       ENH_MODE=1; shift;;
+      --enhance-analyze) ENH_MODE=1; ENH_ANALYZE_ONLY=1; shift;;
+      --enhance-preset) if (( $# >= 2 )); then ENH_MODE=1; ENH_PRESET=${2,,}; shift 2; else err "--enhance-preset needs auto | clean | restore | crisp | upscale"; exit 1; fi;;
+      --enhance-level)  if (( $# >= 2 )); then ENH_MODE=1; ENH_LEVEL=$2; shift 2; else err "--enhance-level needs 1 (gentle), 2 (normal) or 3 (strong)"; exit 1; fi;;
+      --enhance-scale)  if (( $# >= 2 )); then ENH_MODE=1; ENH_SCALE=${2,,}; shift 2; else err "--enhance-scale needs auto | none | 2x | 3x | 4x | 1080p | 2160p | 1920x1080"; exit 1; fi;;
+      --enhance-denoise) if (( $# >= 2 )); then ENH_MODE=1; ENH_DENOISE=${2,,}; shift 2; else err "--enhance-denoise needs auto | off | 1 | 2 | 3"; exit 1; fi;;
+      --enhance-deblock) if (( $# >= 2 )); then ENH_MODE=1; ENH_DEBLOCK=${2,,}; shift 2; else err "--enhance-deblock needs auto | off | 1 | 2 | 3"; exit 1; fi;;
+      --enhance-sharpen) if (( $# >= 2 )); then ENH_MODE=1; ENH_SHARPEN=${2,,}; shift 2; else err "--enhance-sharpen needs auto | off | 0.1 - 0.85"; exit 1; fi;;
+      --enhance-color)  if (( $# >= 2 )); then ENH_MODE=1; ENH_COLOR=${2,,}; shift 2; else err "--enhance-color needs auto | on | off"; exit 1; fi;;
+      --enhance-grain)  if (( $# >= 2 )); then ENH_MODE=1; ENH_GRAIN=${2,,}; shift 2; else err "--enhance-grain needs auto | on | off"; exit 1; fi;;
+      --enhance-fps)    if (( $# >= 2 )); then ENH_MODE=1; ENH_FPS=$2; shift 2; else err "--enhance-fps needs a number (frame-rate interpolation, slow)"; exit 1; fi;;
+      --enhance-format) if (( $# >= 2 )); then ENH_MODE=1; ENH_IMGFMT=${2,,}; shift 2; else err "--enhance-format needs same | png | jpg | webp"; exit 1; fi;;
+      --enhance-engine) if (( $# >= 2 )); then ENH_MODE=1; ENH_ENGINE=${2,,}; shift 2; else err "--enhance-engine needs auto | classic | ai"; exit 1; fi;;
+      --enhance-ai-cmd) if (( $# >= 2 )); then ENH_MODE=1; ENH_AI_CMD=$2; shift 2; else err "--enhance-ai-cmd needs a command with {indir} {outdir} {scale}"; exit 1; fi;;
+      --enhance-ai-model) if (( $# >= 2 )); then ENH_AI_MODEL=$2; shift 2; else err "--enhance-ai-model needs a model name"; exit 1; fi;;
+      --enhance-ai-limit) if (( $# >= 2 )); then ENH_AI_MAXMIN=$2; shift 2; else err "--enhance-ai-limit needs minutes"; exit 1; fi;;
+      --ai-install)    AI_INSTALL_ONLY=1; shift;;
+      --ai-status)     AI_STATUS_ONLY=1; shift;;
+      --ai-model)      if (( $# >= 2 )); then AI_MODEL=${2,,}; shift 2; else err "--ai-model needs lite | standard | art"; exit 1; fi;;
+      --ai-tile)       if (( $# >= 2 )); then AI_TILE=$2; shift 2; else err "--ai-tile needs a number (picture tile size, default 128)"; exit 1; fi;;
+      --ai-threads)    if (( $# >= 2 )); then AI_THREADS=$2; shift 2; else err "--ai-threads needs a number (default: the fast cores)"; exit 1; fi;;
+      --enhance-ai-max) if (( $# >= 2 )); then ENH_AI_MAXFRAMES=$2; shift 2; else err "--enhance-ai-max needs a number of pictures"; exit 1; fi;;
       --format)   if (( $# >= 2 )); then OUT_EXT=${2,,}; LOGO_KEEPEXT=0; shift 2; else err "--format needs mp4 | mkv | webm | mov | avi | ts"; exit 1; fi;;
       --no-deint) DEINT=0; shift;;
       --autocrop) AUTOCROP=1; shift;;
@@ -8358,6 +9609,22 @@ main() {
   [[ $LOGO_WINDOW =~ ^[0-9]+(\.[0-9]+)?$ ]] && awk -v w="$LOGO_WINDOW" 'BEGIN{ exit !(w >= 1.5 && w <= 60) }' || { err "--logo-window must be 1.5 - 60 seconds."; exit 1; }
   [[ $LOGO_MAXWIN =~ ^[0-9]+$ ]] && (( LOGO_MAXWIN >= 2 && LOGO_MAXWIN <= 300 )) || { err "--logo-windows must be 2 - 300."; exit 1; }
   [[ $LOGO_OVERLAP =~ ^[0-9]+$ ]] && (( LOGO_OVERLAP <= 80 )) || { err "--logo-overlap must be 0 - 80 (percent)."; exit 1; }
+  if (( ENH_MODE )); then
+    case $ENH_PRESET in auto|clean|restore|crisp|upscale|ai) ;; *) err "--enhance-preset: use auto | clean | restore | crisp | upscale | ai."; exit 1;; esac
+    ai_model_info "$AI_MODEL" || { err "--ai-model: use lite | standard | art."; exit 1; }
+    [[ $AI_TILE =~ ^[0-9]+$ && $AI_THREADS =~ ^[0-9]+$ && $ENH_AI_MAXMIN =~ ^[0-9]+$ ]] || { err "--ai-tile, --ai-threads and --enhance-ai-limit must be numbers."; exit 1; }
+    [[ $ENH_LEVEL =~ ^[123]$ ]] || { err "--enhance-level must be 1, 2 or 3."; exit 1; }
+    case $ENH_ENGINE in auto|classic|ai) ;; *) err "--enhance-engine: use auto | classic | ai."; exit 1;; esac
+    [[ $ENH_DENOISE =~ ^(auto|off|on|[123])$ ]] || { err "--enhance-denoise: auto | off | on | 1 | 2 | 3."; exit 1; }
+    [[ $ENH_DEBLOCK =~ ^(auto|off|on|[123])$ ]] || { err "--enhance-deblock: auto | off | on | 1 | 2 | 3."; exit 1; }
+    [[ $ENH_SHARPEN =~ ^(auto|off|on|0?\.[0-9]+|[01])$ ]] || { err "--enhance-sharpen: auto | off | a number such as 0.4."; exit 1; }
+    [[ $ENH_COLOR =~ ^(auto|on|off)$ ]] || { err "--enhance-color: auto | on | off."; exit 1; }
+    [[ $ENH_GRAIN =~ ^(auto|on|off)$ ]] || { err "--enhance-grain: auto | on | off."; exit 1; }
+    [[ $ENH_FPS =~ ^([0-9]+(\.[0-9]+)?)?$ ]] || { err "--enhance-fps must be a number."; exit 1; }
+    [[ $ENH_IMGFMT =~ ^(|same|png|jpg|jpeg|webp)$ ]] || { err "--enhance-format: same | png | jpg | webp."; exit 1; }
+    [[ $ENH_AI_MAXFRAMES =~ ^[0-9]+$ ]] || { err "--enhance-ai-max must be a number."; exit 1; }
+    (( LOGO_MODE )) || [[ -n $FS_MODE ]] && { err "The enhancer works on its own: run it after (or before) --delogo / --frame-stab, not together."; exit 1; }
+  fi
   if [[ -n $FS_MODE ]]; then
     case $FS_MODE in inplace|crop|lock|isolate|global) ;; *) err "--frame-stab: use inplace | crop | lock | isolate | global."; exit 1;; esac
     case $FS_BG in black|alpha) ;; *) err "--frame-bg: use black or alpha."; exit 1;; esac
@@ -8423,6 +9690,7 @@ main() {
   if (( CPU_MODE )); then device_report; exit 0; fi
   (( LOGO_MODE )) && logo_defaults        # quality-keeping base; explicit options below still win
   [[ -n $FS_MODE ]] && fs_defaults
+  (( ENH_MODE )) && enh_defaults
   if [[ -n $PRESET_ARG ]]; then apply_preset "$PRESET_ARG" || { err "Unknown preset: $PRESET_ARG"; exit 1; }; fi
   [[ -n $OV_K ]] && { case $OV_K in x265|x264|av1|vp9|hw265|hw264) CODEC=$OV_K;; *) err "Unknown codec: $OV_K"; exit 1;; esac; PRESET_NAME=custom; }
   [[ -n $OV_C ]] && { CRF=$OV_C; TARGET_MB=0; PRESET_NAME=custom; }
@@ -8471,6 +9739,19 @@ main() {
     if (( AUTO )); then NONINTERACTIVE=1; LOGO_CONFIRM=0
     else PARALLEL_JOBS=1; is_tty && LOGO_CONFIRM=1; fi
     run_batch
+    exit $?
+  fi
+  if (( AI_STATUS_ONLY )); then mkdir -p "$CONF_DIR"; ai_status; exit 0; fi
+  if (( AI_INSTALL_ONLY )); then
+    mkdir -p "$CONF_DIR"; : > "$LOG"
+    ai_model_info "$AI_MODEL" || { err "--ai-model: use lite | standard | art."; exit 1; }
+    ai_install "$AI_MODEL"; rc=$?; (( rc == 0 )) && ai_status; exit $rc
+  fi
+  if (( ENH_MODE )); then
+    (( ${#SELECTED[@]} )) || { err "Usage: vc --enhance FILE ... [--enhance-preset auto|restore|upscale|crisp|clean] [--enhance-scale 2x] [--enhance-analyze]"; exit 1; }
+    mkdir -p "$CONF_DIR"; : > "$LOG"
+    (( AUTO )) && NONINTERACTIVE=1
+    enh_run "${SELECTED[@]}"
     exit $?
   fi
   if [[ -n $FS_MODE ]]; then

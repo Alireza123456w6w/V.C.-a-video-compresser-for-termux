@@ -2,6 +2,54 @@
 
 All notable user-facing changes documented here are based on the version history embedded in [`vc.sh`](vc.sh). The entries below summarize the script's own documented release history; they do not imply that every version has a separate Git tag.
 
+## [3.8.3]
+
+### Fixed
+- Self-test timeout handling now stops the complete test process group, including child FFmpeg processes, instead of stopping only the test wrapper.
+- Improved fixed-logo detection for logos that are not in their original position in the first frame.
+- The AI build status now prints the complete 40-character ncnn source commit.
+
+## [3.8.2]
+
+### Fixed
+- Improved moving-logo and fixed-logo detection when a logo appears in the first frame or changes position.
+- Moving mode now checks detected logo outlines across stretches where the logo is absent.
+- Fixed mode now checks for logos that are not in their original first-frame position.
+- Removed the duplicated `free_bytes` helper.
+
+## [3.8.1]
+
+### Security
+- Hardened `.w6w` manifest handling and integrity verification to prevent hostile vault manifests from executing commands.
+- Limited subtitle language tags to safe destination names.
+- Updated file finder checks so odd or malformed paths are ignored.
+
+### Improved
+- New `.w6w` vault files use a 16-byte salt and PBKDF2-HMAC-SHA256; older files remain readable.
+- Fixed Frame Stabilizer tracking by resolving an AWK variable-name conflict.
+- AI enhancement now verifies the ncnn source commit and model file hashes.
+- AI video enhancement preserves variable-frame-rate video length and checks free space before processing.
+- Expanded quick and full self-tests to build ncnn and test all three AI models.
+
+## [3.8.0]
+
+### Added
+- Added AI image and video enhancement with Real-ESRGAN through ncnn on the phone CPU.
+- Added automatic download, build and management for ncnn source, model files and the small enhancement tool.
+- Added `--ai-install`, `--ai-status`, `--ai-model`, `--ai-tile` and `--ai-threads`.
+
+### Fixed
+- Fixed frame detection on phone videos with variable frame-rate timestamp issues.
+
+## [3.7.0]
+
+### Added
+- Added an image and video enhancer with automatic analysis of noise, blocking, softness, brightness and color.
+- Added `auto`, `restore`, `upscale`, `crisp` and `clean` enhancement presets.
+- Added enhancement levels and controls for each processing stage.
+- Added `--enhance-analyze` for a non-writing analysis and processing preview.
+- Added support for Real-ESRGAN, RealSR and Waifu2x ncnn when available.
+
 ## [3.6.0]
 
 ### Added — Frame Stabilizer
@@ -188,7 +236,7 @@ All notable user-facing changes documented here are based on the version history
 
 ## Versioning notes
 
-- Current script version documented in `vc.sh`: **3.6.0**.
+- Current script version documented in `vc.sh`: **3.8.3**.
 - This changelog follows the version history embedded in the script.
 - Optional encoders and FFmpeg filters depend on the FFmpeg build installed on the device. Run `vc --doctor` to inspect available components.
 - For installation and usage instructions, see [`README.md`](README.md).

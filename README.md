@@ -8,7 +8,7 @@
 
 Compress, repair, subtitle, stabilize, inspect and organize videos directly on Android.
 
-![Version](https://img.shields.io/badge/version-3.6.0-blue)
+![Version](https://img.shields.io/badge/version-3.8.3-blue)
 ![Shell](https://img.shields.io/badge/shell-bash-4EAA25)
 ![Platform](https://img.shields.io/badge/platform-Termux%20%2F%20Android-brightgreen)
 ![Engine](https://img.shields.io/badge/engine-ffmpeg-007808)
@@ -25,6 +25,7 @@ Compress, repair, subtitle, stabilize, inspect and organize videos directly on A
 - 🛠️ **Repair & Sync Center:** diagnose and repair playback, timestamp and audio/video synchronization problems, including TV and USB-player compatibility.
 - 💬 **Subtitle Studio:** embed, burn, extract, remove and inspect subtitle tracks. Handles many Persian/Arabic Windows-1256 and UTF-16 subtitle files.
 - 🧼 **Logo / watermark tools:** detect and remove fixed or moving logos, with preview and editable detection regions.
+- ✨ **Enhancer:** analyze and improve pictures and videos, with classic filters or optional Real-ESRGAN ncnn AI models.
 - 🎯 **Frame Stabilizer (new in 3.6.0):** detect and track a four-sided frame — such as a monitor, phone screen or sheet of paper — then crop, lock, isolate or stabilize it.
 - 🎞️ **Media tools:** frame extraction, GIF creation, audio extraction and thumbnail/contact sheets.
 - ⚡ **Speed Lab & Auto-Tune:** benchmark presets and CPU configurations on your own device.
@@ -127,6 +128,18 @@ Useful options documented by the script include:
 Transparent output is supported for the `lock` and `isolate` modes through the alpha background option. The script documents WebM/VP9 for this output. Tracking uses sub-pixel edge tracking and does not require a GPU or Python.
 
 ## 🧰 Main feature areas
+
+### Enhancer
+
+```bash
+vc --enhance --enhance-preset restore photo.jpg
+vc --enhance --enhance-preset upscale video.mp4
+vc --enhance-analyze movie.mp4
+vc --ai-status
+vc --ai-install
+```
+
+Enhancement presets are `auto`, `restore`, `upscale`, `crisp` and `clean`. Use `--enhance-level 1-3` to control processing strength and `--enhance-analyze` to preview the planned processing without writing output. Real-ESRGAN ncnn AI models are downloaded and built on demand; the classic enhancer remains available when AI support is not installed.
 
 ### Compression
 
@@ -257,7 +270,7 @@ Created by **W6W**.
 
 فشرده‌سازی، تعمیر، مدیریت زیرنویس، تثبیت تصویر، استخراج فریم و ابزارهای کاربردی ویدیویی؛ همه در یک اسکریپت Bash.
 
-![Version](https://img.shields.io/badge/version-3.6.0-blue)
+![Version](https://img.shields.io/badge/version-3.8.3-blue)
 
 ## ✨ قابلیت‌ها
 
@@ -265,6 +278,7 @@ Created by **W6W**.
 - 🛠️ مرکز تعمیر و همگام‌سازی صدا و تصویر برای بهبود سازگاری با تلویزیون و پخش‌کننده‌ها.
 - 💬 استودیوی زیرنویس برای چسباندن نرم‌افزاری، حک دائمی، استخراج، حذف و بررسی ترک‌ها؛ همراه با پشتیبانی از بسیاری از زیرنویس‌های فارسی Windows-1256 و UTF-16.
 - 🧼 شناسایی و حذف لوگو و واترمارک ثابت یا متحرک.
+- ✨ بهبود تصویر و ویدیو با آنالیز خودکار، فیلترهای کلاسیک و مدل‌های اختیاری AI مبتنی بر ncnn.
 - 🎯 **Frame Stabilizer در نسخه 3.6.0:** شناسایی و دنبال‌کردن قاب چهارضلعی مانند نمایشگر، صفحه گوشی یا کاغذ و سپس برش، قفل، جداسازی یا تثبیت آن.
 - 🎞️ استخراج فریم، ساخت GIF، استخراج صدا و ساخت تصویر بندانگشتی.
 - ⚡ آزمایشگاه سرعت و Auto-Tune برای سنجش عملکرد دستگاه.
