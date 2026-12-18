@@ -2,12 +2,6 @@
 
 All notable user-facing changes documented here are based on the version history embedded in [`vc.sh`](vc.sh). The entries below summarize the script's own documented release history; they do not imply that every version has a separate Git tag.
 
-## [3.8.4]
-
-### Test
-- Temporary test release to verify the installer displays the matching version's changelog.
-- No application features or behavior changed; this entry will be reverted after testing.
-
 ## [3.8.3]
 
 ### Fixed
@@ -242,7 +236,7 @@ All notable user-facing changes documented here are based on the version history
 
 ## Versioning notes
 
-- Current script version documented in `vc.sh`: **3.8.4** (temporary updater test).
+- Current script version documented in `vc.sh`: **3.8.3**.
 - This changelog follows the version history embedded in the script.
 - Optional encoders and FFmpeg filters depend on the FFmpeg build installed on the device. Run `vc --doctor` to inspect available components.
 - For installation and usage instructions, see [`README.md`](README.md).
