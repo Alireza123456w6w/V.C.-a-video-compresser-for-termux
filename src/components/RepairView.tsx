@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { safeJson } from '../lib/api';
 import {
   Wrench,
   Stethoscope,
@@ -93,8 +94,7 @@ export const RepairView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/diagnose', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Diagnosis failed');
+      const data = await safeJson<any>(res, 'Diagnosis failed', fa);
       setReport(data);
     } catch (err) {
       setDiagError((err as Error).message);
@@ -116,8 +116,7 @@ export const RepairView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('stereo', String(stereo));
       fd.append('repairCrf', String(repairCrf));
       const res = await fetch('/api/repair/start', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Repair failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Repair failed', fa);
       repairJob.watch(data.jobId);
     } catch (err) {
       repairJob.setError((err as Error).message);
@@ -132,8 +131,7 @@ export const RepairView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/repair-lab', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Repair Lab failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Repair Lab failed', fa);
       labJob.watch(data.jobId);
     } catch (err) {
       labJob.setError((err as Error).message);
@@ -143,9 +141,9 @@ export const RepairView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
   const anyBusy = diagBusy || repairJob.busy || labJob.busy;
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-7">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-7">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'مرکز تعمیر، همگام‌سازی و Repair Lab' : 'Repair, Sync & Repair Lab'}
@@ -273,7 +271,7 @@ export const RepairView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="space-y-4 xl:col-span-5">
+        <div className="min-w-0 space-y-4 xl:col-span-5">
           {report && (
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
               <h3 className="text-sm font-semibold text-zinc-100">{fa ? 'گزارش بررسی فایل' : 'Diagnostic Report'}</h3>

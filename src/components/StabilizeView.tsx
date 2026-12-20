@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Focus, Download, AlertCircle } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 import { useSingleJob } from '../hooks/useJobProgress';
 import { DropZone } from './DropZone';
 import { ProgressBar } from './ProgressBar';
@@ -37,8 +38,7 @@ export const StabilizeView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('file', target);
       fd.append('atSec', '1');
       const res = await fetch('/api/preview-frame', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Frame failed');
+      const data = await safeJson<{ url: string; width: number; height: number }>(res, 'Frame failed', fa);
       setFrameUrl(data.url);
       setVideoSize({ w: data.width, h: data.height });
       // Initial inset rectangle (TL, TR, BL, BR) matching FFmpeg perspective filter order
@@ -72,8 +72,7 @@ export const StabilizeView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('shakiness', String(shakiness));
       if (mode === 'perspective') fd.append('corners', JSON.stringify(corners));
       const res = await fetch('/api/stabilize/start', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Stabilize failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Stabilize failed', fa);
       job.watch(data.jobId);
     } catch (err) {
       job.setError((err as Error).message);
@@ -90,9 +89,9 @@ export const StabilizeView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
   const cornerLabels = ['TL', 'TR', 'BL', 'BR'];
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-8">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-8">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'تثبیت تصویر و صاف‌کردن قاب (Frame Stabilizer)' : 'Frame Stabilizer & Perspective Crop'}
@@ -226,7 +225,7 @@ export const StabilizeView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="space-y-4 xl:col-span-4">
+        <div className="min-w-0 space-y-4 xl:col-span-4">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-5 text-xs text-zinc-400 space-y-2">
             <p className="font-semibold text-zinc-200">{fa ? 'حالت‌های پیشرفته Termux' : 'Tracking Modes'}</p>
             <p>

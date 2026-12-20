@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Lock, Unlock, Download, Loader2, ShieldCheck, AlertCircle, Trash2 } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 
 interface W6wOpenResult {
   info: {
@@ -57,8 +58,7 @@ export const VaultView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('comment', comment);
       fd.append('password', password);
       const res = await fetch('/api/w6w/pack', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Pack failed');
+      const data = await safeJson<{ filename: string; itemCount: number; outputSize: number; iterations: number; downloadUrl: string }>(res, 'Pack failed', fa);
       setPackResult(data);
     } catch (err) {
       setPackError((err as Error).message);
@@ -77,8 +77,7 @@ export const VaultView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('vault', vaultFile);
       fd.append('password', openPassword);
       const res = await fetch('/api/w6w/open', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Open failed');
+      const data = await safeJson<W6wOpenResult>(res, 'Open failed', fa);
       setOpenResult(data);
     } catch (err) {
       setOpenError((err as Error).message);

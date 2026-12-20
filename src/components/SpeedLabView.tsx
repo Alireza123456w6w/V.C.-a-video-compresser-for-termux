@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Gauge, AlertCircle } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 import { useSingleJob } from '../hooks/useJobProgress';
 import { DropZone } from './DropZone';
 import { ProgressBar } from './ProgressBar';
@@ -43,8 +44,7 @@ export const SpeedLabView: React.FC<SpeedLabViewProps> = ({ lang, onApplyPreset 
       fd.append('file', file);
       fd.append('goal', goal);
       const res = await fetch('/api/race', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Race failed to start');
+      const data = await safeJson<{ jobId: string }>(res, 'Race failed to start', fa);
       job.watch(data.jobId);
     } catch (err) {
       job.setError((err as Error).message);

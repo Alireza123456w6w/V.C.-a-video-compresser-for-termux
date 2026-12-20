@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { Eraser, Download, Trash2, AlertCircle, Image as ImageIcon } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 import { useSingleJob } from '../hooks/useJobProgress';
 import { DropZone } from './DropZone';
 import { ProgressBar } from './ProgressBar';
@@ -44,8 +45,7 @@ export const DelogoView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('file', targetFile);
       fd.append('atSec', String(atSec));
       const res = await fetch('/api/preview-frame', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Preview failed');
+      const data = await safeJson<{ url: string; width: number; height: number; duration: number; atSec: number }>(res, 'Preview failed', fa);
       setFrameUrl(data.url);
       setVideoSize({ w: data.width, h: data.height, dur: data.duration });
       setFrameAt(Number(data.atSec.toFixed(1)));
@@ -120,8 +120,7 @@ export const DelogoView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
         )
       );
       const res = await fetch('/api/delogo/start', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Delogo failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Delogo failed', fa);
       job.watch(data.jobId);
     } catch (err) {
       job.setError((err as Error).message);
@@ -140,9 +139,9 @@ export const DelogoView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
   }, [file, boxes]);
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-8">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-8">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'حذف لوگو و واترمارک (انتخاب مستقیم روی تصویر)' : 'Logo & Watermark Remover'}
@@ -239,7 +238,7 @@ export const DelogoView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="space-y-4 xl:col-span-4">
+        <div className="min-w-0 space-y-4 xl:col-span-4">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h3 className="text-sm font-semibold text-zinc-100">
               {fa ? `کادرهای انتخاب‌شده (${boxes.length})` : `Logo Regions (${boxes.length})`}

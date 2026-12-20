@@ -172,7 +172,7 @@ export function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-zinc-950 text-zinc-100">
+    <div className="flex min-h-screen w-full max-w-full overflow-x-hidden bg-zinc-950 text-zinc-100">
       {/* Desktop Sidebar */}
       <aside className="hidden w-60 shrink-0 border-e border-zinc-800/80 bg-zinc-950 lg:block sticky top-0 h-screen">
         {sidebarContent}
@@ -210,7 +210,7 @@ export function App() {
           </button>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+        <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 overflow-x-hidden px-4 py-6 sm:px-6">
           {staticMode && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
               <span>

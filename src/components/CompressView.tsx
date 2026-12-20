@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { safeJson } from '../lib/api';
 import {
   Download,
   Loader2,
@@ -279,8 +280,7 @@ export const CompressView: React.FC<CompressViewProps> = ({
       fd.append('targetMb', String(targetMb));
       fd.append('lanczos', String(lanczos));
       const res = await fetch('/api/compress/estimate', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Estimate failed');
+      const data = await safeJson<any>(res, 'Estimate failed', fa);
       setEstimate(data);
     } catch (err) {
       setEstError((err as Error).message);
@@ -316,8 +316,8 @@ export const CompressView: React.FC<CompressViewProps> = ({
           fd.append('parallelJobs', String(concurrency));
 
           const res = await fetch('/api/compress/start', { method: 'POST', body: fd });
-          const data = await res.json();
-          if (!res.ok || !data.jobId) throw new Error(data.error || 'Could not start job.');
+          const data = await safeJson<{ jobId?: string }>(res, 'Could not start job.', fa);
+          if (!data.jobId) throw new Error('Could not start job.');
 
           setQueue((prev) => prev.map((q) => (q.id === item.id ? { ...q, jobId: data.jobId } : q)));
 
@@ -437,9 +437,9 @@ export const CompressView: React.FC<CompressViewProps> = ({
   );
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-8">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-8">
           {/* Multi-file Drop Zone & Parallel Queue */}
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -904,7 +904,7 @@ export const CompressView: React.FC<CompressViewProps> = ({
         </div>
 
         {/* Right Control Column */}
-        <div className="space-y-4 xl:col-span-4">
+        <div className="min-w-0 space-y-4 xl:col-span-4">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'تنظیمات اجرا و سرعت' : 'Execution & Parallelism'}

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Image, Music, LayoutGrid, Clapperboard, Loader2, Download, AlertCircle } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 import { DropZone } from './DropZone';
 
 type ToolTab = 'frames' | 'gif' | 'audio' | 'sheet';
@@ -75,8 +76,7 @@ export const ToolsView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       }
 
       const res = await fetch(endpoint, { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Tool failed');
+      const data = await safeJson<any>(res, 'Tool failed', fa);
 
       if (tool === 'frames') {
         setFramesResult(data.frames || []);

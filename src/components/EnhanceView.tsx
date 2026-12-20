@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Sparkles, ScanSearch, Download, Loader2, AlertCircle } from 'lucide-react';
 import { formatBytes } from '../shared/presets';
+import { safeJson } from '../lib/api';
 import { useSingleJob } from '../hooks/useJobProgress';
 import { DropZone } from './DropZone';
 import { ProgressBar } from './ProgressBar';
@@ -56,8 +57,7 @@ export const EnhanceView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/enhance/analyze', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Analyze failed');
+      const data = await safeJson<{ metrics: AnalyzeMetrics }>(res, 'Analyze failed', fa);
       setMetrics(data.metrics);
     } catch (err) {
       job.setError((err as Error).message);
@@ -81,8 +81,7 @@ export const EnhanceView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('color', color);
       fd.append('targetFps', String(targetFps));
       const res = await fetch('/api/enhance/start', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Enhance failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Enhance failed', fa);
       job.watch(data.jobId);
     } catch (err) {
       job.setError((err as Error).message);
@@ -95,10 +94,10 @@ export const EnhanceView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
   }, [file, preset, level, scale]);
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-8">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-8">
+          <div className="min-w-0 overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'بهبود کیفیت ویدیو (آنالیز + فیلترهای کلاسیک FFmpeg)' : 'Video Enhancer (Analyze + Classic Filters)'}
             </h2>
@@ -123,10 +122,10 @@ export const EnhanceView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
               {fa ? 'آنالیز کیفیت (vc --enhance-analyze)' : 'Analyze Footage'}
             </button>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-              <label className="space-y-1">
-                <span className="text-zinc-400">{fa ? 'پریست بهبود' : 'Preset'}</span>
-                <select value={preset} onChange={(e) => setPreset(e.target.value as typeof preset)} className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100">
+            <div className="grid min-w-0 gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              <label className="block min-w-0 space-y-1">
+                <span className="block text-zinc-400">{fa ? 'پریست بهبود' : 'Preset'}</span>
+                <select value={preset} onChange={(e) => setPreset(e.target.value as typeof preset)} className="w-full min-w-0 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100">
                   <option value="auto">auto</option>
                   <option value="restore">restore</option>
                   <option value="upscale">upscale</option>
@@ -224,7 +223,7 @@ export const EnhanceView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="space-y-4 xl:col-span-4">
+        <div className="min-w-0 space-y-4 xl:col-span-4">
           {metrics ? (
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-3 text-xs">
               <h3 className="text-sm font-semibold text-zinc-100">

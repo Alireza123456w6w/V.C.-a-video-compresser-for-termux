@@ -142,6 +142,23 @@ setInterval(() => {
   void cleanupExpiredJobs();
 }, 5 * 60 * 1000).unref();
 
+function safeMediaExt(originalName: string, mimeType = ''): string {
+  const raw = path.extname(originalName || '').replace(/[^A-Za-z0-9.]/g, '').toLowerCase();
+  if (/^\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|ts|m2ts|3gp|mpg|mpeg|ogv|mp3|m4a|aac|wav|flac|ogg|opus|srt|ass|ssa|vtt|sub|w6w|sh|txt|jpg|jpeg|png|webp|gif)$/.test(raw)) {
+    return raw;
+  }
+  const base = path.basename(originalName || '').toLowerCase();
+  if (/^(mp4|mov|mkv|webm|avi|m4v|3gp|mp3|m4a|wav)\./.test(base)) {
+    return `.${base.split('.')[0]}`;
+  }
+  if (mimeType.includes('mp4')) return '.mp4';
+  if (mimeType.includes('webm')) return '.webm';
+  if (mimeType.includes('matroska')) return '.mkv';
+  if (mimeType.includes('quicktime')) return '.mov';
+  if (mimeType.includes('mpeg')) return '.mp3';
+  return raw && raw.length <= 6 ? raw : '.mp4';
+}
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     const dir = path.join(TMP_ROOT, 'uploads');
@@ -149,7 +166,7 @@ const storage = multer.diskStorage({
     cb(null, dir);
   },
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').replace(/[^A-Za-z0-9.]/g, '').slice(0, 12);
+    const ext = safeMediaExt(file.originalname || '', file.mimetype || '');
     cb(null, `${crypto.randomBytes(12).toString('hex')}${ext}`);
   },
 });
@@ -2412,6 +2429,26 @@ async function startServer() {
     } finally {
       removeQuiet(file.path);
     }
+  });
+
+  // Ensure unknown /api/* routes and upload/runtime errors always return JSON (never HTML <!doctype>)
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: express.NextFunction) => {
+    if (!req.path.startsWith('/api')) {
+      next(err);
+      return;
+    }
+    const e = err as { code?: string; message?: string; status?: number };
+    if (e?.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: `File too large (max ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB).` });
+      return;
+    }
+    res.status(e?.status && e.status >= 400 && e.status < 600 ? e.status : 500).json({
+      error: e?.message || 'Unexpected server error.',
+    });
   });
 
   if (process.env.NODE_ENV === 'production' && fs.existsSync(path.resolve('dist'))) {

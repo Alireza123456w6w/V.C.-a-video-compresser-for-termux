@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Subtitles, Download, Loader2, AlertCircle, FileText, Trash2, Search } from 'lucide-react';
 import { SUB_ENCODINGS, formatBytes } from '../shared/presets';
 import { decodeSubtitleBytes } from '../lib/subtitleEncoding';
+import { safeJson } from '../lib/api';
 import { useSingleJob } from '../hooks/useJobProgress';
 import { DropZone } from './DropZone';
 import { ProgressBar } from './ProgressBar';
@@ -90,8 +91,7 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('fontSize', String(fontSize));
       fd.append('makeDefault', String(makeDefault));
       const res = await fetch('/api/subtitles/start', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Subtitle job failed');
+      const data = await safeJson<{ jobId: string }>(res, 'Subtitle job failed', fa);
       job.watch(data.jobId);
     } catch (err) {
       job.setError((err as Error).message);
@@ -107,8 +107,7 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       const fd = new FormData();
       fd.append('video', videoFile);
       const res = await fetch('/api/subtitles/inspect', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Inspect failed');
+      const data = await safeJson<{ tracks?: any[] }>(res, 'Inspect failed', fa);
       setTracks(data.tracks ?? []);
     } catch (err) {
       job.setError((err as Error).message);
@@ -125,8 +124,7 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       fd.append('video', videoFile);
       fd.append('subIndex', String(subIndex));
       const res = await fetch('/api/subtitles/extract', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Extract failed');
+      const data = await safeJson<{ filename: string; downloadUrl: string }>(res, 'Extract failed', fa);
       setTrackResult({ label: data.filename, downloadUrl: data.downloadUrl });
     } catch (err) {
       job.setError((err as Error).message);
@@ -142,8 +140,7 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
       const fd = new FormData();
       fd.append('video', videoFile);
       const res = await fetch('/api/subtitles/remove', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Remove failed');
+      const data = await safeJson<{ filename: string; downloadUrl: string }>(res, 'Remove failed', fa);
       setTrackResult({ label: data.filename, downloadUrl: data.downloadUrl });
     } catch (err) {
       job.setError((err as Error).message);
@@ -160,9 +157,9 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
   }, [videoFile, subFile, mode, format]);
 
   return (
-    <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-7">
+    <div className="min-w-0 space-y-6">
+      <div className="grid min-w-0 gap-6 xl:grid-cols-12">
+        <div className="min-w-0 space-y-5 xl:col-span-7">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'تبدیل انکودینگ زیرنویس (Windows-1256 / UTF-16 → UTF-8)' : 'Subtitle Encoding Converter'}
@@ -227,7 +224,7 @@ export const SubtitlesView: React.FC<{ lang: 'fa' | 'en' }> = ({ lang }) => {
           </div>
         </div>
 
-        <div className="space-y-4 xl:col-span-5">
+        <div className="min-w-0 space-y-4 xl:col-span-5">
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
             <h2 className="text-sm font-semibold text-zinc-100">
               {fa ? 'چسباندن، حک یا مدیریت ترک‌ها' : 'Embed, Burn & Track Tools'}
