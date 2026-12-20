@@ -1,0 +1,719 @@
+{
+  "version": "3.8.3",
+  "creator": "W6W",
+  "website": "offers-pishnahadat.vercel.app",
+  "sourceFile": "vc.sh",
+  "updatedAt": "2026-12-20T09:50:18.193Z",
+  "presets": [
+    {
+      "id": "balanced",
+      "label": "balanced",
+      "description": "H.265, CRF 26, 720p, fast encoder - best all-round (default)",
+      "codec": "x265",
+      "crf": 26,
+      "speed": "fast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "quality",
+      "label": "quality",
+      "description": "H.265, CRF 21, original resolution - near-transparent",
+      "codec": "x265",
+      "crf": 21,
+      "speed": "medium",
+      "height": 0,
+      "fps": 0,
+      "audioBitrate": 128,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "small",
+      "label": "small",
+      "description": "H.265, CRF 30, 480p, 30 fps - small files",
+      "codec": "x265",
+      "crf": 30,
+      "speed": "fast",
+      "height": 480,
+      "fps": 30,
+      "audioBitrate": 64,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "tiny",
+      "label": "tiny",
+      "description": "H.265, CRF 33, 360p, 24 fps - smallest, for sharing",
+      "codec": "x265",
+      "crf": 33,
+      "speed": "faster",
+      "height": 360,
+      "fps": 24,
+      "audioBitrate": 48,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "social",
+      "label": "social",
+      "description": "H.264, 720p, 30 fps - fast, plays everywhere (chat apps)",
+      "codec": "x264",
+      "crf": 26,
+      "speed": "veryfast",
+      "height": 720,
+      "fps": 30,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "compat",
+      "label": "compat",
+      "description": "H.264, CRF 23, original resolution - max compatibility",
+      "codec": "x264",
+      "crf": 23,
+      "speed": "fast",
+      "height": 0,
+      "fps": 0,
+      "audioBitrate": 128,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "fast",
+      "label": "fast",
+      "description": "H.264 veryfast, 720p - quick encode for slow phones",
+      "codec": "x264",
+      "crf": 28,
+      "speed": "veryfast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "turbo",
+      "label": "turbo",
+      "description": "H.265 veryfast, CRF 28, 720p - fastest H.265, good quality",
+      "codec": "x265",
+      "crf": 28,
+      "speed": "veryfast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "target",
+      "label": "target",
+      "description": "H.265 two-pass, 720p, ~95 MB (change size in Settings)",
+      "codec": "x265",
+      "crf": 26,
+      "speed": "fast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 95,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "hardware",
+      "label": "hardware",
+      "description": "Phone's hardware H.265 encoder - very fast, experimental",
+      "codec": "hw265",
+      "crf": 26,
+      "speed": "fast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mp4"
+    },
+    {
+      "id": "av1",
+      "label": "av1",
+      "description": "AV1 (SVT-AV1) - next-gen, ~30% smaller than H.265",
+      "codec": "av1",
+      "crf": 34,
+      "speed": "fast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "mkv"
+    },
+    {
+      "id": "web",
+      "label": "web",
+      "description": "VP9 + Opus in WebM, 720p - websites, Chrome/Firefox",
+      "codec": "vp9",
+      "crf": 34,
+      "speed": "veryfast",
+      "height": 720,
+      "fps": 0,
+      "audioBitrate": 96,
+      "targetMb": 0,
+      "defaultExt": "webm"
+    }
+  ],
+  "cliSections": [
+    {
+      "title": "Options",
+      "options": [
+        {
+          "flag": "-p",
+          "arg": "PRESET",
+          "description": "balanced | quality | small | tiny | social | compat | fast | turbo | target | hardware | av1 | web"
+        },
+        {
+          "flag": "-t",
+          "arg": "MB",
+          "description": "target size in MB (two-pass), e.g. -t 95"
+        },
+        {
+          "flag": "-c",
+          "arg": "CRF",
+          "description": "constant quality (x265: 22-30, x264: 18-27, av1: 30-45; lower = better)"
+        },
+        {
+          "flag": "-r",
+          "arg": "PIXELS",
+          "description": "max short side: 1080, 720, 480 ... (0 = keep original)"
+        },
+        {
+          "flag": "-f",
+          "arg": "FPS",
+          "description": "max frame rate (0 = keep)"
+        },
+        {
+          "flag": "-s",
+          "arg": "SPEED",
+          "description": "ultrafast ... medium ... veryslow"
+        },
+        {
+          "flag": "-k",
+          "arg": "CODEC",
+          "description": "x265 | x264 | av1 | vp9 | hw265 | hw264"
+        },
+        {
+          "flag": "-a",
+          "arg": "AUDIO",
+          "description": "copy | none | <kbps>   e.g. -a 64"
+        },
+        {
+          "flag": "-S",
+          "arg": "TIME",
+          "description": "trim start (90, 1:30, 0:01:30)"
+        },
+        {
+          "flag": "-E",
+          "arg": "TIME",
+          "description": "trim end"
+        },
+        {
+          "flag": "-o",
+          "arg": "DIR",
+          "description": "output folder (default: next to the source)"
+        },
+        {
+          "flag": "-j",
+          "arg": "JOBS",
+          "description": "parallel jobs, 1-8 (default 1; try 2-3 for hw encoders)"
+        },
+        {
+          "flag": "-d",
+          "arg": "",
+          "description": "delete originals after verified success"
+        },
+        {
+          "flag": "-y",
+          "arg": "",
+          "description": "start immediately, no menu"
+        },
+        {
+          "flag": "-h",
+          "arg": "",
+          "description": "this help"
+        }
+      ]
+    },
+    {
+      "title": "Subtitle options",
+      "options": [
+        {
+          "flag": "--srt",
+          "arg": "FILE",
+          "description": "embed FILE as a soft (selectable) subtitle track"
+        },
+        {
+          "flag": "--srt-burn",
+          "arg": "FILE",
+          "description": "burn FILE permanently into the video picture"
+        },
+        {
+          "flag": "--nosrt",
+          "arg": "",
+          "description": "no subtitle handling at all"
+        },
+        {
+          "flag": "--keepsubs",
+          "arg": "",
+          "description": "keep the video's existing subtitle tracks (default)"
+        },
+        {
+          "flag": "--nosubs",
+          "arg": "",
+          "description": "drop existing subtitle tracks"
+        },
+        {
+          "flag": "--mkv",
+          "arg": "",
+          "description": "output as .mkv instead of .mp4"
+        }
+      ]
+    },
+    {
+      "title": "Frame extractor (every frame between two times -> a NEW folder)",
+      "options": [
+        {
+          "flag": "--frames",
+          "arg": "FILE",
+          "description": "with -S START -E END (end: 1:40 | 100 | +10 = 10 s after start)"
+        },
+        {
+          "flag": "--frame-format",
+          "arg": "FMT",
+          "description": "jpg (default) | png | bmp | webp"
+        },
+        {
+          "flag": "--frame-quality",
+          "arg": "N",
+          "description": "jpg/webp quality 1-31 (1 = best, default 2)"
+        },
+        {
+          "flag": "--frame-height",
+          "arg": "PX",
+          "description": "scale pictures to at most PX high (default: original)"
+        },
+        {
+          "flag": "-o",
+          "arg": "DIR",
+          "description": "create the frames folder inside DIR (default: next to video)"
+        }
+      ]
+    },
+    {
+      "title": "Speed tools",
+      "options": [
+        {
+          "flag": "--race",
+          "arg": "FILE",
+          "description": "encode a sample with every preset: real speed, size, time, quality"
+        },
+        {
+          "flag": "--race-cores",
+          "arg": "FILE",
+          "description": "same encode on all cores / fewer threads / big cores only"
+        },
+        {
+          "flag": "--stamina",
+          "arg": "FILE",
+          "description": "heat test: repeat an encode, watch speed + temperature + clock"
+        },
+        {
+          "flag": "--race-all",
+          "arg": "FILE",
+          "description": "all three (a few minutes); --no-quality skips the SSIM scoring"
+        },
+        {
+          "flag": "--cpu",
+          "arg": "",
+          "description": "show CPU layout (big/little), pinning and readable sensors"
+        },
+        {
+          "flag": "--repair-lab",
+          "arg": "FILE",
+          "description": "test EVERY repair method on a video (time, size, plays-to-the-end,"
+        },
+        {
+          "flag": "--w6w",
+          "arg": "CMD ...",
+          "description": ".w6w vault (encrypted container for video, pictures, audio, text, scripts):"
+        },
+        {
+          "flag": "--goal",
+          "arg": "G",
+          "description": "for --tune: speed | balanced (default) | size | quality"
+        },
+        {
+          "flag": "--threads",
+          "arg": "N",
+          "description": "fixed encoder thread budget (0 = auto)"
+        },
+        {
+          "flag": "--resume",
+          "arg": "",
+          "description": "skip files whose finished output already exists"
+        },
+        {
+          "flag": "--lanczos",
+          "arg": "",
+          "description": "sharper downscaling (files ~5% bigger); --bicubic = default"
+        },
+        {
+          "flag": "--format",
+          "arg": "FMT",
+          "description": "output container: mp4 (default) | mkv | webm | mov | avi | ts"
+        },
+        {
+          "flag": "--no-deint",
+          "arg": "",
+          "description": "do not deinterlace DVD / TV sources;  --autocrop = remove black bars"
+        }
+      ]
+    },
+    {
+      "title": "Repair & sync options",
+      "options": [
+        {
+          "flag": "--repair",
+          "arg": "FILE...",
+          "description": "fix A/V drift and make the file play on any TV/USB"
+        },
+        {
+          "flag": "--diagnose",
+          "arg": "FILE",
+          "description": "report sync / TV-compatibility problems (no changes)"
+        },
+        {
+          "flag": "--quickfix",
+          "arg": "FILE",
+          "description": "remux only, no re-encode: faststart + clean timestamps"
+        },
+        {
+          "flag": "--fps",
+          "arg": "RATE",
+          "description": "force the output frame rate for --repair (e.g. 25)"
+        },
+        {
+          "flag": "--repair-crf",
+          "arg": "N",
+          "description": "repair re-encode quality (default 16 = turbo: same"
+        },
+        {
+          "flag": "--repair-preset",
+          "arg": "NAME",
+          "description": "repair encoder speed (default veryfast)"
+        },
+        {
+          "flag": "--oldtv",
+          "arg": "",
+          "description": "ultra compatibility: Main profile, no B-frames, <=30 fps"
+        },
+        {
+          "flag": "--stereo",
+          "arg": "",
+          "description": "downmix surround audio to stereo"
+        }
+      ]
+    },
+    {
+      "title": "Logo remover (finds fixed logos / watermarks by itself and paints them out)",
+      "options": [
+        {
+          "flag": "--delogo",
+          "arg": "FILE|DIR ...",
+          "description": "detect + remove. Keeps the quality: x264 CRF 17, audio copied, same size"
+        },
+        {
+          "flag": "--logo-detect",
+          "arg": "FILE",
+          "description": "only show WHERE the logos are (+ a preview picture), encode nothing"
+        },
+        {
+          "flag": "--logo-box",
+          "arg": "X:Y:W:H",
+          "description": "give the logo's place yourself (pixels, repeat for several logos;"
+        },
+        {
+          "flag": "--logo-sens",
+          "arg": "S",
+          "description": "low | normal (default) | high  - how easily faint logos are accepted"
+        },
+        {
+          "flag": "--logo-mode",
+          "arg": "T",
+          "description": "fixed (default) | moving  - moving = hops between places / comes and goes"
+        },
+        {
+          "flag": "--logo-window",
+          "arg": "S",
+          "description": "moving: length of one scanning window in seconds (default 3, try 2 for very fast hops)"
+        },
+        {
+          "flag": "--logo-windows",
+          "arg": "N",
+          "description": "moving: at most N windows over the video (default 90; more = finer timeline, slower)"
+        },
+        {
+          "flag": "--logo-overlap",
+          "arg": "P",
+          "description": "moving: how much neighbouring windows overlap, percent (default 50; 0 = side by side)"
+        },
+        {
+          "flag": "--logo-no-refine",
+          "arg": "",
+          "description": "keep the first (coarser) box instead of re-checking every logo at full resolution"
+        },
+        {
+          "flag": "--logo-fast-seek",
+          "arg": "",
+          "description": "sample frames by the nearest keyframe (faster on long-GOP video, a little less exact)"
+        },
+        {
+          "flag": "--logo-no-open",
+          "arg": "",
+          "description": "do not open the preview picture automatically"
+        },
+        {
+          "flag": "--logo-fill",
+          "arg": "M",
+          "description": "smart (default: outline-following fill + grain/texture) | simple | box"
+        },
+        {
+          "flag": "--logo-preview",
+          "arg": "",
+          "description": "save a before/after picture next to the video (every logo is boxed in red and"
+        }
+      ]
+    },
+    {
+      "title": "Enhancer (pictures and videos: it LOOKS at the material first and fixes only what it needs)",
+      "options": [
+        {
+          "flag": "--enhance",
+          "arg": "FILE ...",
+          "description": "measures noise, block artefacts, softness, brightness and colour, then builds:"
+        },
+        {
+          "flag": "--enhance-preset",
+          "arg": "P",
+          "description": "auto (default) | restore (old / compressed: stronger) | upscale (2x + sharp) | crisp | clean (only noise + blocks)"
+        },
+        {
+          "flag": "--enhance-level",
+          "arg": "N",
+          "description": "1 gentle | 2 normal (default) | 3 strong"
+        },
+        {
+          "flag": "--enhance-scale",
+          "arg": "S",
+          "description": "auto | none | 2x | 3x | 4x | 1080p | 2160p | 1920x1080"
+        },
+        {
+          "flag": "--enhance-sharpen",
+          "arg": "X",
+          "description": "auto | off | 0.1 - 0.85          --enhance-color auto|on|off    --enhance-grain auto|on|off"
+        },
+        {
+          "flag": "--enhance-fps",
+          "arg": "N",
+          "description": "frame-rate interpolation to N fps (slow)       --enhance-format same|png|jpg|webp   (pictures)"
+        },
+        {
+          "flag": "--enhance-analyze",
+          "arg": "",
+          "description": "only show what was measured and what would be done"
+        },
+        {
+          "flag": "--enhance-engine",
+          "arg": "E",
+          "description": "auto | classic | ai   -  an AI upscaler is used when installed (realesrgan-ncnn-vulkan, realsr-ncnn-vulkan,"
+        }
+      ]
+    },
+    {
+      "title": "AI mode (Real-ESRGAN, open source; downloads and builds itself the first time, runs on the phone's CPU)",
+      "options": [
+        {
+          "flag": "--ai-model",
+          "arg": "M",
+          "description": "lite (default: 2.4 MB, fast)  |  standard (33 MB, best quality, ~15x slower)  |  art (9 MB, drawings / anime)"
+        },
+        {
+          "flag": "--ai-install",
+          "arg": "",
+          "description": "download + build the engine and the model now      --ai-status   what is installed"
+        },
+        {
+          "flag": "--ai-tile",
+          "arg": "N",
+          "description": "tile size (default 128; lower it when memory is short)     --ai-threads N     (default: the fast cores)"
+        }
+      ]
+    },
+    {
+      "title": "Frame stabilizer (finds a screen / phone / sheet of paper / picture frame in the picture, follows it in EVERY picture with sub-pixel edge tracking, and steadies it)",
+      "options": [
+        {
+          "flag": "--frame-bg",
+          "arg": "B",
+          "description": "lock / isolate: black (default) | alpha  (transparent = WebM VP9 with alpha channel)"
+        },
+        {
+          "flag": "--frame-detect",
+          "arg": "",
+          "description": "only show what the frame finder sees (+ a preview picture), encode nothing"
+        },
+        {
+          "flag": "--frame-pick",
+          "arg": "N",
+          "description": "use candidate N when the finder shows several (the preview numbers them)"
+        },
+        {
+          "flag": "--frame-smooth",
+          "arg": "S",
+          "description": "seconds the frame may drift (inplace default 0.8; others 0 = hold completely still)"
+        },
+        {
+          "flag": "--frame-inset",
+          "arg": "P",
+          "description": "leave P percent of the frame's edge out (to cut a bezel away)"
+        },
+        {
+          "flag": "--frame-aspect",
+          "arg": "W:H",
+          "description": "crop: force the shape of the result (default: measured from the perspective)"
+        },
+        {
+          "flag": "--frame-margin",
+          "arg": "P",
+          "description": "inplace: how far around the frame the steadied picture reaches (default: automatic)"
+        },
+        {
+          "flag": "--frame-detail",
+          "arg": "D",
+          "description": "low | normal (default) | high - the size of the pictures the tracker works on"
+        },
+        {
+          "flag": "--frame-preview",
+          "arg": "",
+          "description": "save the preview picture (numbered outlines) next to the video"
+        }
+      ]
+    }
+  ],
+  "releaseNotes": [
+    {
+      "version": "3.8.3",
+      "lines": [
+        "FIXED: when a self-test ran out of time, only the test itself was stopped - ffmpeg and anything it started kept running (CPU,",
+        "New test: the logo that is not at its place in the first picture, in FIXED mode too (full self-test).",
+        "The AI build prints the full 40-character ncnn commit it checked."
+      ]
+    },
+    {
+      "version": "3.8.2",
+      "lines": [
+        "FIXED (logo remover): a logo on screen from the very first frame could be left there for the first seconds (busy or bright",
+        "A duplicated helper (free_bytes) removed."
+      ]
+    },
+    {
+      "version": "3.8.1",
+      "lines": [
+        "SECURITY: a hostile .w6w (shared with its password) could RUN COMMANDS on the phone just by being looked at (--w6w info).",
+        ".w6w: 16-byte salt for new files (PBKDF2-HMAC-SHA256). Old files still open. Files made now need vc 3.8.1+.",
+        "FIXED: the FRAME STABILIZER could not follow any frame (an awk name clash). All modes work now.",
+        "AI mode: the ncnn source is checked against the release commit; model files are remembered by SHA-256 and checked on every use.",
+        "vc --selftest ai : builds the AI engine and really runs all three models. New tests in quick / full."
+      ]
+    },
+    {
+      "version": "3.8.0",
+      "lines": [
+        "AI MODE: vc --enhance --enhance-preset ai FILE (menu 15 -> 6). Real-ESRGAN (open source) on the phone's CPU through ncnn. vc DOWNLOADS everything",
+        "fix: the frame finder no longer stops on phone videos with a variable frame rate (\"non monotonically increasing dts\")."
+      ]
+    },
+    {
+      "version": "3.7.0",
+      "lines": [
+        "ENHANCER (menu 15 / e, vc --enhance FILE ...) for pictures AND videos. It first LOOKS at the material (noise, block artefacts,",
+        "-enhance-analyze shows what was measured and what would be done, without writing anything."
+      ]
+    },
+    {
+      "version": "3.6.0",
+      "lines": [
+        "FRAME STABILIZER (menu 14 / vc --frame-stab MODE FILE): finds a frame, screen, phone or sheet of paper (any four-sided object)",
+        "-frame-detect (look only), --frame-smooth S, --frame-inset P, --frame-aspect W:H, --frame-detail low|normal|high"
+      ]
+    },
+    {
+      "version": "3.5.3",
+      "lines": [
+        "MOVING LOGOS - the first frame is checked, and the scan is much tighter:",
+        "the first scanning window starts exactly AT the first frame, a short extra window watches the first and one the last",
+        "the windows overlap (50 %, --logo-overlap) and are shorter (3 s instead of 5 s), up to 90 of them instead of 36:",
+        "every switch time is found with ONE presence scan at 12 frames per second (about 0.08 s accurate, was ~0.35 s with",
+        "a place seen only once (the logo's first seconds before it hops away) is accepted when it has the size and the",
+        "FIXED LOGOS - sampling begins at the first frame and ends at the last (before: 3 % to 97 %), 25 frames instead of 21,",
+        "BOTH: every logo found is re-checked at (nearly) full resolution by itself - a tighter box and a sharper outline, so less",
+        "New options: --logo-overlap, --logo-no-refine, --logo-fast-seek. Defaults changed: --logo-window 3, --logo-windows 90."
+      ]
+    },
+    {
+      "version": "3.5.2",
+      "lines": [
+        "FIXED (found by the self-test on a real phone): converting a Windows-1256 / UTF-16 / legacy subtitle needed `iconv`, which",
+        "The self-test got a second subtitle test (encodings without iconv) and shows the ffmpeg error when the MKV test fails."
+      ]
+    },
+    {
+      "version": "3.5.1",
+      "lines": [
+        "SUBTITLES INTO MKV, rebuilt (Subtitle Studio \"Embed\" and the --srt / --mkv compress path). Fixed:",
+        "existing PGS / VobSub (Blu-ray) subtitle tracks were thrown away; every existing track is now copied as it is",
+        "existing ASS / SSA tracks were converted to plain SRT (style and positions lost); they are now copied untouched",
+        "fonts attached to the MKV were dropped (ASS lost its look); attachments are kept",
+        "FLAC / DTS / TrueHD / Opus audio was re-encoded to AAC 128k - for ALL tracks, judged by the first one only;",
+        "a Persian / Arabic .srt saved as Windows-1256 (or UTF-16, any non-UTF-8 text) made ffmpeg fail or store garbage:",
+        ".srt names containing [brackets] * ? were never found next to the video (find read them as wildcards)",
+        "MKV language tag is the 3-letter code; \"Mkv\" file extension; \"persian\" / \"fa-IR\" typed as the language work",
+        "a container without a duration no longer blocks embedding; free space is checked first; an empty or",
+        "NEW: the new track can be made the default one (other tracks lose the default flag); a summary says what was kept."
+      ]
+    },
+    {
+      "version": "3.5",
+      "lines": [
+        "SUBTITLE FINDER: attaching an .srt no longer means typing a path. Subtitle Studio (embed / burn) and",
+        "FIXED: when several .srt files sat next to a video, the list was captured instead of shown (the choice"
+      ]
+    },
+    {
+      "version": "3.4",
+      "lines": [
+        "MOVING LOGOS (--logo-mode moving, menu l asks: fixed or moving): hopping / coming-and-going",
+        "NUMBERED PREVIEW + EDITOR: every logo gets a red box and a number on the preview picture. Type the",
+        "FIXED: \"This ffmpeg build lacks the filter(s) ...\" on ffmpeg 8.x - the filter check parsed the",
+        "New options: --logo-mode, --logo-window, --logo-windows, --logo-no-open; --logo-box accepts @a-b time spans;"
+      ]
+    },
+    {
+      "version": "3.3",
+      "lines": [
+        "LOGO REMOVER (vc --delogo FILE, Tools 13, menu l): finds fixed logos / watermarks / TV bugs",
+        "FIXED: `vc --selftest full` stopped at \"diagnose\" and at \"repair lab\" until Enter was",
+        "Cleaned up: three leftover duplicate copies of five .w6w helper functions and five unused"
+      ]
+    }
+  ]
+}

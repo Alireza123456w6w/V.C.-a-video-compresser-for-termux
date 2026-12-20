@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:pages": "tsx scripts/generate-manifest.ts && VITE_BASE_PATH=./ VITE_STATIC_MODE=true vite build",
     "start": "tsx server.ts",
     "lint": "tsc --noEmit"
   },

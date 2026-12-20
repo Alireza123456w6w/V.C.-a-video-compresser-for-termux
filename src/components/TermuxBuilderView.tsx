@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { CheckCircle2, XCircle, Upload, RefreshCw } from 'lucide-react';
 import { VC_INSTALL_CMD } from '../shared/presets';
+import { parseVcScriptTextSync } from '../shared/vcParserCore';
 import { CommandBox } from './CommandBox';
 
 export interface ParsedCliOption {
@@ -40,6 +41,7 @@ interface TermuxBuilderViewProps {
   lang: 'fa' | 'en';
   doctor: DoctorInfo | null;
   manifest: VcManifest | null;
+  staticMode?: boolean;
   onManifestUpdated: (next: VcManifest) => void;
 }
 
@@ -47,6 +49,7 @@ export const TermuxBuilderView: React.FC<TermuxBuilderViewProps> = ({
   lang,
   doctor,
   manifest,
+  staticMode = false,
   onManifestUpdated,
 }) => {
   const fa = lang === 'fa';
@@ -64,16 +67,39 @@ export const TermuxBuilderView: React.FC<TermuxBuilderViewProps> = ({
     setUploadMsg(null);
     setUploadErr(null);
     try {
-      const fd = new FormData();
-      fd.append('script', file);
-      const res = await fetch('/api/vc-manifest/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      const parseLocally = async () => {
+        const text = await file.text();
+        if (!/^VERSION=/m.test(text)) {
+          throw new Error(fa ? 'فایل انتخاب‌شده یک اسکریپت معتبر vc.sh نیست.' : 'Selected file is not a valid vc.sh script.');
+        }
+        return parseVcScriptTextSync(text, file.name || 'vc.sh');
+      };
+
+      let data: VcManifest;
+      if (staticMode) {
+        data = await parseLocally();
+      } else {
+        const fd = new FormData();
+        fd.append('script', file);
+        const res = await fetch('/api/vc-manifest/upload', { method: 'POST', body: fd });
+        if (res.ok) {
+          data = await res.json();
+        } else {
+          const ct = res.headers.get('content-type') || '';
+          if (ct.includes('application/json')) {
+            const errBody = await res.json();
+            throw new Error(errBody.error || 'Upload failed');
+          }
+          data = await parseLocally();
+        }
+      }
+
       onManifestUpdated(data);
+      const totalOpts = data.cliSections.reduce((a: number, s: ParsedCliSection) => a + s.options.length, 0);
       setUploadMsg(
         fa
-          ? `نسخه ${data.version} بارگذاری و همگام‌سازی شد (${data.presets.length} پریست، ${data.cliSections.reduce((a: number, s: ParsedCliSection) => a + s.options.length, 0)} گزینه CLI).`
-          : `Synced vc.sh v${data.version} (${data.presets.length} presets, ${data.cliSections.reduce((a: number, s: ParsedCliSection) => a + s.options.length, 0)} CLI options).`
+          ? `نسخه ${data.version} بارگذاری و همگام‌سازی شد (${data.presets.length} پریست، ${totalOpts} گزینه CLI)${staticMode ? ' [حالت مرورگر]' : ''}.`
+          : `Synced vc.sh v${data.version} (${data.presets.length} presets, ${totalOpts} CLI options)${staticMode ? ' [Browser mode]' : ''}.`
       );
     } catch (err) {
       setUploadErr((err as Error).message);

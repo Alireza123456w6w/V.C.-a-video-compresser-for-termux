@@ -54,6 +54,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [doctor, setDoctor] = useState<DoctorInfo | null>(null);
   const [manifest, setManifest] = useState<VcManifest | null>(null);
+  const [staticMode, setStaticMode] = useState<boolean>(import.meta.env.VITE_STATIC_MODE === 'true');
   const [presetOverride, setPresetOverride] = useState<string | null>(null);
 
   useEffect(() => {
@@ -62,19 +63,46 @@ export function App() {
   }, [lang]);
 
   useEffect(() => {
+    const forceStatic = import.meta.env.VITE_STATIC_MODE === 'true';
+
+    const loadStaticManifest = () => {
+      fetch('./vc-manifest.json')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data) setManifest(data);
+        })
+        .catch(() => undefined);
+    };
+
+    if (forceStatic) {
+      setStaticMode(true);
+      loadStaticManifest();
+      return;
+    }
+
     fetch('/api/doctor')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setDoctor(data);
+        if (data) {
+          setDoctor(data);
+          setStaticMode(false);
+        } else {
+          setStaticMode(true);
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        setStaticMode(true);
+      });
 
     fetch('/api/vc-manifest')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data) setManifest(data);
+        else loadStaticManifest();
       })
-      .catch(() => undefined);
+      .catch(() => {
+        loadStaticManifest();
+      });
   }, []);
 
   const fa = lang === 'fa';
@@ -138,7 +166,7 @@ export function App() {
       </nav>
 
       <div className="border-t border-zinc-800/80 px-4 py-3 text-[11px] font-mono text-zinc-500" dir="ltr">
-        v{version} · {doctor?.cores ?? 1} cores
+        v{version} · {staticMode ? 'GitHub Pages' : `${doctor?.cores ?? 1} cores`}
       </div>
     </div>
   );
@@ -183,6 +211,24 @@ export function App() {
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+          {staticMode && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+              <span>
+                {fa
+                  ? 'نسخه استاتیک GitHub Pages فعال است: ابزارهای سمت مرورگر (تبدیل زیرنویس، سازنده دستور CLI، مقایسه پریست‌ها و بارگذاری vc.sh جدید) کامل کار می‌کنند؛ برای پردازش واقعی FFmpeg از دستور ترموکس یا نسخه سروری استفاده کنید.'
+                  : 'Running in static GitHub Pages mode: browser tools (Subtitle encoding converter, auto-parsed CLI builder, preset selector, and vc.sh loader) work directly; for real FFmpeg processing use the Termux command or server deployment.'}
+              </span>
+              {tab !== 'termux' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('termux')}
+                  className="shrink-0 whitespace-nowrap rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1 font-medium text-amber-100 hover:bg-amber-500/30"
+                >
+                  {fa ? 'باز کردن سازنده CLI' : 'Open CLI Builder'}
+                </button>
+              )}
+            </div>
+          )}
           {tab === 'compress' && (
             <CompressView
               lang={lang}
@@ -214,6 +260,7 @@ export function App() {
               lang={lang}
               doctor={doctor}
               manifest={manifest}
+              staticMode={staticMode}
               onManifestUpdated={(next) => {
                 setManifest(next);
                 setDoctor((prev) => (prev ? { ...prev, version: next.version } : prev));
