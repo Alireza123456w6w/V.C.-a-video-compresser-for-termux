@@ -2,6 +2,22 @@
 
 All notable user-facing changes documented here are based on the version history embedded in [`vc.sh`](vc.sh). The entries below summarize the script's own documented release history; they do not imply that every version has a separate Git tag.
 
+## [3.9.0]
+
+### Added
+- Redesigned the main menu with grouped options, an adaptive two-column layout and `NO_COLOR` support.
+- Added an AI center to the interactive menu.
+
+### Fixed
+- Prevented parallel jobs processing same-named inputs from overwriting or losing outputs.
+- Fixed relative output directories for MKV, WebM and two-pass encodes.
+- Fixed repeated timestamps when exporting frames, including AI frame export.
+- Temporary directories used by AI, logo-removal and frame-stabilizer workflows are now cleaned up on Ctrl+C.
+
+### Improved
+- AI builds choose a job count based on available memory and retry with one job if needed.
+- Stalled AI downloads are stopped, and the selected AI model is remembered.
+
 ## [3.8.3]
 
 ### Fixed
@@ -236,7 +252,7 @@ All notable user-facing changes documented here are based on the version history
 
 ## Versioning notes
 
-- Current script version documented in `vc.sh`: **3.8.3**.
+- Current script version documented in `vc.sh`: **3.9.0**.
 - This changelog follows the version history embedded in the script.
 - Optional encoders and FFmpeg filters depend on the FFmpeg build installed on the device. Run `vc --doctor` to inspect available components.
 - For installation and usage instructions, see [`README.md`](README.md).

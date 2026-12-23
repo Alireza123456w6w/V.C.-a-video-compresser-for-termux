@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress (vc) v3.8.3 - ffmpeg video compression toolkit for Termux
+#  VidCompress (vc) v3.9.0 - ffmpeg video compression toolkit for Termux
 #  Creator : W6W
 #  Website : offers-pishnahadat.vercel.app
 #
@@ -18,6 +18,15 @@
 #     vc --delogo video.mp4   # find the logo / watermark by itself and paint it out (NEW)
 #     vc -y -p target -t 95 video.mp4     # CLI: compress to ~95 MB
 #     vc -h                   # all options
+#
+#  What's new in 3.9.0:
+#   + New menu design (grouped, two columns, adapts to the screen width; NO_COLOR respected) and an AI center (menu a).
+#   + FIXED: parallel jobs with the same file name overwrote each other (MP4: one result silently lost; MKV / WebM: one failed).
+#   + FIXED: a relative -o folder failed for MKV / WebM (and two-pass) outputs.
+#   + FIXED: the frame finder / AI frame export still wrote repeated time stamps (ffmpeg warnings on every run).
+#   + FIXED: Ctrl+C left the temporary folders of the AI / logo / stabilizer routes behind.
+#   + AI: the build uses as many jobs as the free RAM allows (with a one-job retry), a stalled download stops,
+#     the chosen model is remembered.
 #
 #  What's new in 3.8.3:
 #   + FIXED: when a self-test ran out of time, only the test itself was stopped - ffmpeg and anything it started kept running (CPU,
@@ -308,7 +317,7 @@
 #     "after finishing" action
 # =============================================================================
 
-VERSION="3.8.3"
+VERSION="3.9.0"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vidcompress"
@@ -316,11 +325,11 @@ CONF="$CONF_DIR/settings.conf"
 PROF_DIR="$CONF_DIR/profiles"
 LOG="$CONF_DIR/last_run.log"
 VIDEO_EXT='mp4|m4v|mov|qt|mkv|mk3d|webm|avi|divx|xvid|wmv|asf|wm|flv|f4v|3gp|3g2|3gpp|mpg|mpeg|mpe|m1v|m2v|mpv|ts|m2ts|mts|m2t|tp|trp|vob|ogv|ogm|rm|rmvb|mxf|dv|dif|mj2|y4m|ivf|nut|gxf|amv|bik|smk|vro|evo|wtv|dvr-ms|mjpeg|mjpg|h264|264|h265|265|hevc|avc|vc1|lrv|insv|mp4v'
-SETTING_VARS="CODEC CRF VBR SPEED HEIGHT FPS ABR AUDIO TARGET_MB DENOISE STRIP_META OUTDIR SUFFIX PRESET_NAME PARALLEL_JOBS KEEP_SUBS SUB_MODE SUB_FILE SUB_LANG SUB_SIZE SUB_COLOR OUT_EXT FINISH_ACTION SKIP_DONE FRAME_FMT FRAME_Q FRAME_STEP FRAME_H SCALER CORES THREADS DEINT AUTOCROP"
+SETTING_VARS="CODEC CRF VBR SPEED HEIGHT FPS ABR AUDIO TARGET_MB DENOISE STRIP_META OUTDIR SUFFIX PRESET_NAME PARALLEL_JOBS KEEP_SUBS SUB_MODE SUB_FILE SUB_LANG SUB_SIZE SUB_COLOR OUT_EXT FINISH_ACTION SKIP_DONE FRAME_FMT FRAME_Q FRAME_STEP FRAME_H SCALER CORES THREADS DEINT AUTOCROP AI_MODEL"
 PRESET_LIST="balanced quality small tiny social compat fast turbo target hardware av1 web"
 
 # ------------------------------------------------------------------ colors ---
-if [[ -t 1 ]]; then
+if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
   C_B=$'\e[1m'; C_D=$'\e[2m'; C_R=$'\e[31m'; C_G=$'\e[32m'
   C_Y=$'\e[33m'; C_C=$'\e[36m'; C_0=$'\e[0m'
 else
@@ -841,6 +850,11 @@ set_defaults() {
 # ------------------------------------------------------ settings & profiles ---
 write_settings() { local v; for v in $SETTING_VARS; do printf '%s=%q\n' "$v" "${!v}"; done > "$1"; }
 save_settings()  { write_settings "$CONF"; }
+save_one() {   # $1 variable name: remember ONE setting, without saving the other (temporary) changes of this session
+  local tmp="$CONF.$$"
+  mkdir -p "$CONF_DIR"
+  { [[ -f $CONF ]] && grep -v "^$1=" "$CONF"; printf '%s=%q\n' "$1" "${!1}"; } > "$tmp" && mv -f -- "$tmp" "$CONF"
+}
 load_conf()      { [[ -f $1 ]] && source "$1"; return 0; }
 
 # ------------------------------------------------------------------ labels ---
@@ -1601,10 +1615,22 @@ unique_file() {   # dir base ext -> unique path
 unique_out() {
   local src=$1 dir base
   dir=${OUTDIR:-$(dirname -- "$src")}
+  [[ $dir == /* ]] || dir="$PWD/$dir"      # the encoder runs inside a temp folder: a relative -o would point there
   base=$(basename -- "$src"); base=${base%.*}
   unique_file "$dir" "${base}${SUFFIX}" "$OUT_EXT"
 }
 
+CUR_CLAIM=""
+claim_file() {   # $1 wanted path -> CLAIMED = a path this process now owns (atomic, so parallel jobs never share a name)
+  local p=$1 stem ext n=0
+  stem=${p%.*}; ext=${p##*.}; CLAIMED=$p; CUR_CLAIM=""
+  mkdir -p -- "$(dirname -- "$p")" 2>/dev/null
+  until ( set -C; : > "$CLAIMED" ) 2>/dev/null; do
+    [[ -e $CLAIMED ]] || { CLAIMED=$p; return 1; }      # the folder is not writable: let commit_out report it
+    n=$(( n + 1 )); CLAIMED="${stem}_$n.$ext"
+  done
+  CUR_CLAIM=$CLAIMED
+}
 wait_pid() {   # $1 pid -> its exit status; a trapped signal (screen rotation = SIGWINCH) must NOT end the wait early
   local p=$1 rc=0
   while :; do
@@ -1670,13 +1696,18 @@ out_tmp() {   # $1 final path, $2 approx bytes needed -> sets OT_TMP, OT_DIRECT
     fi
   fi
   # last resort: build right next to the destination, without faststart
-  OT_DIRECT=1; OT_TMP="$fin.vcpart"
+  OT_DIRECT=1; OT_TMP="$fin.$BASHPID.vcpart"
   if (( STAGE_WARNED++ == 0 )); then
     warn "No local staging space - writing next to the destination without faststart."
     warn "Free some space inside Termux (\$HOME) to switch the safe fast path on."
   fi
 }
-commit_out() {   # $1 built tmp, $2 final path -> 0 = the file is in place
+commit_out() {   # $1 built tmp, $2 final path: a failed move never leaves an empty placeholder behind
+  _commit_out "$1" "$2" && return 0
+  [[ -f $2 && ! -s $2 ]] && rm -f -- "$2"
+  return 1
+}
+_commit_out() {   # $1 built tmp, $2 final path -> 0 = the file is in place
   local src=$1 dst=$2 sz dev1 dev2 copid p rc
   [[ -s $src ]] || return 1
   sz=$(fsize "$src")
@@ -1881,7 +1912,7 @@ compress_file() {
   if (( CT_STAGE )); then
     out_tmp "$dst" "$in_sz"; tmp=$OT_TMP          # built locally, moved at the end
   else
-    tmp="$dst.part"; OT_DIRECT=0                   # MKV needs no faststart pass
+    tmp="$dst.$BASHPID.part"; OT_DIRECT=0          # MKV needs no faststart pass
   fi
   CUR_TMP=$tmp
   [[ -n $BATCH_TMP && $fidx -gt 0 ]] && printf '%s\n' "$tmp" > "$BATCH_TMP/part_$fidx"
@@ -1974,6 +2005,7 @@ compress_file() {
     add_result "$name" "$(human "$in_sz")" "-" "-" "$(fmt_time $(( SECONDS - t0 )))" "FAILED" "$src" ""
     tally fail; return 1
   fi
+  claim_file "$dst"; dst=$CLAIMED
   if ! commit_out "$tmp" "$dst"; then
     err "Could not move the output into place (destination writable? enough space?)."
     rm -f -- "$tmp" 2>/dev/null; CUR_TMP=""
@@ -2467,7 +2499,7 @@ queue_menu() {
     clear_screen
     n=${#SELECTED[@]}
     sum_sizes
-    printf '%s== Queue ==%s  (%d file(s), %s)\n\n' "$C_B" "$C_0" "$n" "$(human "$SEL_BYTES")"
+    ui_title "Queue" "$n file(s), $(human "$SEL_BYTES")"
     if (( n == 0 )); then
       echo "  (empty - choose videos first)"
     else
@@ -2578,7 +2610,7 @@ results_menu() {
   local c num i r_name r_in r_out r_saved r_time r_status r_src r_dst
   while true; do
     clear_screen
-    printf '%s== Results & Compare ==%s\n\n' "$C_B" "$C_0"
+    ui_title "Results & Compare"
     for i in "${!RESULTS[@]}"; do
       IFS=$'\t' read -r r_name r_in r_out r_saved r_time r_status r_src r_dst <<<"${RESULTS[i]}"
       printf ' %2d) %-7s %s -> %s  %s  %s\n' $(( i + 1 )) "${r_status%% (*}" "$(trunc "$r_name")" "$r_in" "$r_out" "$r_saved"
@@ -3070,7 +3102,7 @@ sub_studio() {
   local vid="" c
   while true; do
     clear_screen
-    printf '%s== Subtitle Studio ==%s\n\n' "$C_B" "$C_0"
+    ui_title "Subtitle Studio"
     if [[ -n $vid ]]; then printf ' Target: %s\n\n' "$(trunc "$(pretty "$vid")")"
     else printf ' Target: (none selected)\n\n'; fi
     echo " 1) Select target video"
@@ -3521,6 +3553,7 @@ repair_file() {   # $1 src, $2 optional "[i/n] " tag -> TV-friendly MP4
     tally fail
     return 1
   fi
+  claim_file "$out"; out=$CLAIMED
   if ! commit_out "$tmp" "$out"; then
     err "${tag}Could not move the repaired file into place - is the destination writable?"
     add_result "$name" "$(human "$in_sz")" "-" "-" "$(fmt_time $(( SECONDS - t0 )))" "FAILED (move)" "$src" ""
@@ -3540,6 +3573,7 @@ repair_file() {   # $1 src, $2 optional "[i/n] " tag -> TV-friendly MP4
       fast=(-movflags +faststart); (( OT_DIRECT )) && fast=()
       repair_rescue_run; rc=$?
       CUR_TMP=""
+      claim_file "$out2"; out2=$CLAIMED
       if (( rc == 0 )) && [[ -s $tmp ]] && commit_out "$tmp" "$out2"; then
         rm -f -- "$out"; mv -f -- "$out2" "$out"; keep_dates "$src" "$out"; rescued=1
       else
@@ -3636,6 +3670,7 @@ quickfix_file() {   # $1 src, $2 optional tag -> remux to a clean faststart MP4 
     tally fail
     return 1
   fi
+  claim_file "$out"; out=$CLAIMED
   if ! commit_out "$tmp" "$out"; then
     err "${tag}Could not move the fixed file into place."
     add_result "$name" "$(human "$in_sz")" "-" "-" "$(fmt_time $(( SECONDS - t0 )))" "FAILED (move)" "$src" ""
@@ -3719,6 +3754,7 @@ sync_shift_file() {   # $1 src  $2 milliseconds (positive = delay the audio)
     tally fail
     return 1
   fi
+  claim_file "$out"; out=$CLAIMED
   if ! commit_out "$tmp" "$out"; then
     err "Could not move the shifted file into place."
     add_result "$name" "$(human "$in_sz")" "-" "-" "$(fmt_time $(( SECONDS - t0 )))" "FAILED (move)" "$src" ""
@@ -3921,7 +3957,7 @@ repair_menu() {
   while true; do
     clear_screen
     n=${#SELECTED[@]}
-    printf '%s== Repair & Sync ==%s\n\n' "$C_B" "$C_0"
+    ui_title "Repair & Sync"
     if (( n == 0 )); then printf ' Queue: empty - press 1 to choose videos\n'
     elif (( n == 1 )); then printf ' Queue: %s\n' "$(trunc "$(pretty "${SELECTED[0]}")")"
     else
@@ -4667,7 +4703,7 @@ race_menu() {   # interactive "speed lab"
   local c src=""
   while true; do
     clear_screen
-    printf '%s== Speed lab ==%s\n' "$C_B" "$C_0"
+    ui_title "Speed lab"
     printf '  %sCPU: %s%s\n\n' "$C_D" "${PIN_NOTE:-all cores}" "$C_0"
     echo " 1) AUTO-TUNE      (finds and saves the best settings for you)"
     echo " 2) Preset race    (speed, size and quality of every preset)"
@@ -5031,7 +5067,7 @@ settings_menu() {
   local c
   while true; do
     clear_screen
-    printf '%s== Advanced settings ==%s  (base: %s)\n\n' "$C_B" "$C_0" "$PRESET_NAME"
+    ui_title "Advanced settings" "base: $PRESET_NAME"
     printf '  1) Video codec      %s\n'  "$(codec_label)"
     printf '  2) Quality mode     %s\n'  "$(mode_label)"
     printf '  3) Max resolution   %s\n'  "$(res_label)"
@@ -5104,7 +5140,7 @@ settings_menu() {
 preset_menu() {
   local p i=0 c names=()
   clear_screen
-  printf '%s== Presets ==%s\n\n' "$C_B" "$C_0"
+  ui_title "Presets"
   for p in $PRESET_LIST; do
     i=$(( i + 1 )); names+=("$p")
     printf ' %2d) %-9s %s\n' "$i" "$p" "$(trunc "$(preset_desc "$p")")"
@@ -5125,7 +5161,7 @@ profile_menu() {
   local c n files=() i f
   while true; do
     clear_screen
-    printf '%s== Profiles ==%s\n\n' "$C_B" "$C_0"
+    ui_title "Profiles"
     mapfile -t files < <(find "$PROF_DIR" -maxdepth 1 -name '*.conf' -printf '%f\n' 2>/dev/null | sort)
     if (( ${#files[@]} == 0 )); then echo "  (no saved profiles)"; fi
     for i in "${!files[@]}"; do printf ' %d) %s\n' $(( i + 1 )) "${files[i]%.conf}"; done
@@ -5147,24 +5183,16 @@ tools_menu() {
   local c
   while true; do
     clear_screen
-    printf '%s== Tools ==%s\n\n' "$C_B" "$C_0"
-    echo " 1) Video info (selected files)"
-    echo " 2) Estimate output size (20 s test encode)"
-    echo " 3) Subtitle studio (add / extract / remove SRT)"
-    echo " 4) Make GIF from a video          (one or many)"
-    echo " 5) Extract audio (MP3 / M4A)       (one or many)"
-    echo " 6) Thumbnail / contact sheet       (one or many)"
-    echo " 7) Check installation / encoders"
-    echo " 8) Install / fix all tools (automatic)"
-    echo " 9) Install 'vc' command"
-    echo "10) Show last log"
-    echo "11) Extract frames (time range -> new folder)"
-    echo "12) Speed lab (preset race, CPU test, heat test)"
-    echo "13) Remove logo / watermark (finds it by itself)"
-    echo "14) Steady / follow a frame (screen, phone, paper)"
-    echo "15) Enhance quality (pictures & videos: clean, enlarge, sharpen)"
-    echo " b) back"
-    read -r -p "> " c || exit 0
+    ui_title "Tools"
+    ui_sec "INSPECT"
+    ui_items "1|Video info" "2|Size test" "10|Last log" "7|Check setup"
+    ui_sec "CREATE"
+    ui_items "3|Subtitles" "4|Make GIF" "5|Get audio" "6|Thumbnails" "11|Get frames" "12|Speed lab"
+    ui_sec "IMPROVE"
+    ui_items "13|Remove logo" "14|Stabilize" "15|Enhance"
+    ui_sec "SETUP"
+    ui_items "8|Install all" "9|Install 'vc'" "b|Back"
+    ui_read c || exit 0
     case $c in
       1) need_queue && { run_on_picked "Video info" show_info; pause; };;
       2) estimate_size; pause;;
@@ -5182,6 +5210,53 @@ tools_menu() {
       14) tool_on_queue fs_tool_one "Frame stabilizer"; pause;;
       15) tool_on_queue enh_tool_one "Enhance"; pause;;
       b|B|"") return;;
+      *) ui_bad "$c";;
+    esac
+  done
+}
+
+# ====================================================================== UI (v3.9)
+ui_width() { [[ -n $TERM_COLS ]] || refresh_cols; UI_W=$TERM_COLS; (( UI_W > 56 )) && UI_W=56; (( UI_W < 24 )) && UI_W=24; }
+ui_rule()  { local l; ui_width; printf -v l '%*s' $(( UI_W - 2 )) ''; printf ' %s%s%s\n' "$C_D" "${l// /─}" "$C_0"; }
+ui_title() {   # $1 title  [$2 dim subtitle]
+  ui_rule; printf '  %s%s%s\n' "$C_B$C_C" "$1" "$C_0"
+  [[ -n ${2:-} ]] && printf '  %s%s%s\n' "$C_D" "$2" "$C_0"
+  ui_rule
+}
+ui_sec()   { printf '\n %s%s%s\n' "$C_D" "$1" "$C_0"; }
+ui_items() {   # "key|label" ... : two columns when the screen is wide enough, else one
+  local it cols=1 i=0 key label pad
+  ui_width; (( UI_W >= 36 )) && cols=2
+  pad=$(( (UI_W - 2) / cols - 5 ))
+  for it in "$@"; do
+    key=${it%%|*}; label=${it#*|}; i=$(( i + 1 ))
+    printf '  %s%2s%s %-*s' "$C_G$C_B" "$key" "$C_0" "$pad" "${label:0:pad}"
+    (( i % cols == 0 )) && printf '\n'
+  done
+  (( i % cols == 0 )) || printf '\n'
+}
+ui_read()  { printf '\n'; read -r -p " > " "$1"; }
+ui_bad()   { [[ -n $1 ]] && { warn "No menu item '$1'."; sleep 1; }; return 0; }
+
+ai_menu() {
+  local c m d
+  while true; do
+    clear_screen
+    ui_title "AI center" "Real-ESRGAN on the CPU · model: $AI_MODEL"
+    ai_status
+    ui_items "1|Enhance" "2|Model" "3|Install" "4|Delete AI" "b|Back"
+    ui_read c || return
+    case $c in
+      1) ENH_TOOL_MODE=6; tool_on_queue enh_tool_one "AI enhance"; ENH_TOOL_MODE=""; pause;;
+      2) ui_items "1|lite" "2|standard" "3|art"
+         ui_read m || continue
+         case $m in 1) AI_MODEL=lite;; 2) AI_MODEL=standard;; 3) AI_MODEL=art;; *) ui_bad "$m"; continue;; esac
+         save_one AI_MODEL; ok "Model saved: $AI_MODEL"; sleep 1;;
+      3) mkdir -p "$CONF_DIR"; : > "$LOG"; ai_install "$AI_MODEL"; pause;;
+      4) d=$(ai_dir)
+         if [[ -d $d ]] && yesno "Delete the engine and all models ($d)?" n; then rm -rf -- "$d"; ok "Deleted."; sleep 1; fi;;
+      b|B|"") return;;
+      *) ui_bad "$c";;
     esac
   done
 }
@@ -5213,38 +5288,25 @@ start_flow() {
   finish_flow
 }
 main_menu() {
-  local c n tot f
+  local c n tot
   while true; do
     clear_screen
     n=${#SELECTED[@]}
     sum_sizes; tot=$SEL_BYTES
-    printf '%sVidCompress v%s%s  -  by %s\n' "$C_B" "$VERSION" "$C_0" "$CREATOR"
-    printf '%s%s  |  %s cores  |  ffmpeg %s%s\n' "$C_D" "$WEBSITE" "${NCPU:-?}" "${FF_VER:-?}" "$C_0"
-    (( PIN_N > 0 )) && printf '%sCPU: %s%s\n' "$C_D" "$PIN_NOTE" "$C_0"
-    printf '%s------------------------------------------%s\n' "$C_D" "$C_0"
-    if (( n == 0 )); then printf ' Selected : nothing yet - press 1 to see your videos\n'
-    else printf ' Selected : %d file(s), %s\n' "$n" "$(human "$tot")"; fi
-    printf ' Preset   : %s\n' "$PRESET_NAME"
-    printf ' Plan     : %s\n\n' "$(trunc "$(plan_line)")"
-    echo " 1) Choose videos (newest first, or search a name)"
-    echo " 2) Queue (view / remove)"
-    echo " 3) Choose preset"
-    echo " 4) Advanced settings"
-    echo " 5) Profiles (save / load)"
-    echo " 6) Subtitle studio (SRT add / extract / remove)"
-    echo " 7) Repair & sync (fix A/V drift for TVs)"
-    echo " 8) Tools (info, estimate, GIF, audio, thumbs)"
-    echo " 9) START compression"
-    echo " f) Extract frames (time range -> new folder)"
-    echo " l) Remove logo / watermark (finds it by itself)"
-    echo " k) Steady / follow a frame (screen, phone, paper)"
-    echo " e) Enhance quality (pictures & videos: clean, enlarge, sharpen)"
-    echo " t) Speed lab & AUTO-TUNE (fastest settings for this phone)"
-    echo " w) W6W vault (encrypted .w6w: video, pictures, text, audio ...)"
-    echo " r) Results & compare (last batch)"
-    echo " c) Clear selection"
-    echo " 0) Quit"
-    read -r -p "> " c || exit 0
+    ui_title "VidCompress $VERSION  ·  by $CREATOR" "${NCPU:-?} cores · ffmpeg ${FF_VER:-?}"
+    printf '  %s%s%s\n' "$C_D" "$WEBSITE" "$C_0"
+    (( PIN_N > 0 )) && printf '  %sCPU: %s%s\n' "$C_D" "$PIN_NOTE" "$C_0"
+    if (( n == 0 )); then printf '  Files  : %snone yet - press 1%s\n' "$C_Y" "$C_0"
+    else printf '  Files  : %s%d selected, %s%s\n' "$C_G" "$n" "$(human "$tot")" "$C_0"; fi
+    printf '  Preset : %s\n' "$PRESET_NAME"
+    printf '  Plan   : %s\n' "$(trunc "$(plan_line)")"
+    ui_sec "COMPRESS"
+    ui_items "1|Add videos" "2|Queue" "3|Preset" "4|Settings" "5|Profiles" "9|START"
+    ui_sec "FIX & IMPROVE"
+    ui_items "7|Repair" "e|Enhance" "a|AI center" "l|Remove logo" "k|Stabilize" "6|Subtitles"
+    ui_sec "MORE"
+    ui_items "f|Get frames" "8|Tools" "t|Speed lab" "w|W6W vault" "r|Results" "c|Clear files" "0|Quit"
+    ui_read c || exit 0
     case $c in
       1) choose_videos;;
       2) queue_menu;;
@@ -5263,7 +5325,9 @@ main_menu() {
       w|W) w6w_menu;;
       r|R) results_menu;;
       c|C) SELECTED=();;
+      a|A) ai_menu;;
       0|q|Q) exit 0;;
+      *) ui_bad "$c";;
     esac
   done
 }
@@ -5470,6 +5534,8 @@ cleanup() {
     rm -rf -- "$BATCH_TMP"
   fi
   [[ -n $TMPD ]] && rm -rf -- "$TMPD"
+  local d
+  for d in "$ENH_D" "$LGD" "$FSD"; do [[ -n $d && -d $d ]] && rm -rf -- "$d"; done
   [[ -n $FREQ_PID ]] && kill "$FREQ_PID" 2>/dev/null
   [[ -n $FREQ_FILE ]] && rm -f -- "$FREQ_FILE"
   # remove the local build area with anything left in it (crashed jobs etc.)
@@ -5479,6 +5545,7 @@ cleanup() {
 on_int() {
   printf '\n'; warn "Interrupted - cleaning up."
   [[ -n $CUR_TMP ]] && rm -f -- "$CUR_TMP"
+  if [[ -n $CUR_CLAIM && -f $CUR_CLAIM && ! -s $CUR_CLAIM ]]; then rm -f -- "$CUR_CLAIM" "$CUR_CLAIM.vcmove"; fi
   [[ -n $CUR_TMPDIR && -d $CUR_TMPDIR ]] && rm -rf -- "$CUR_TMPDIR"
   [[ -n $FREQ_PID ]] && kill "$FREQ_PID" 2>/dev/null
   exit 130
@@ -6159,7 +6226,7 @@ w6w_menu() {
   local c f
   while true; do
     clear_screen
-    printf '%s== W6W vault ==%s\n' "$C_B" "$C_0"
+    ui_title "W6W vault"
     printf '  %sOne encrypted file for videos, pictures, audio, text, scripts, subtitles...%s\n\n' "$C_D" "$C_0"
     echo " 1) Pack files into a .w6w"
     echo " 2) Open a .w6w (look inside, play, extract, convert)"
@@ -8097,7 +8164,7 @@ fs_frames() {   # $1 src [extra output args] -> small gray pictures (raw) on std
   # setpts: phone videos often have a variable frame rate with repeated / crowded time stamps; the rawvideo muxer of a newer ffmpeg then stops with
   # "Application provided invalid, non monotonically increasing dts". Every picture gets a clean, evenly spaced time stamp here (only their ORDER matters).
   ffmpeg -nostdin -v error "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -an -sn -dn -vf "scale=${FS_AW}:${FS_AH}:flags=area,format=gray,setpts=N/(30*TB)" \
-    "${FPSMODE_OPT[@]}" "$@" -f rawvideo -pix_fmt gray - 2>>"$LOG"
+    "${FPSMODE_OPT[@]}" "${ENCTB_OPT[@]}" "$@" -f rawvideo -pix_fmt gray - 2>>"$LOG"
 }
 fs_detect() {   # $1 src -> FS_QC[1..FS_NQ] (corners TL TR BR BL, tracker pixels) and FS_QS[] (scores) ; rc 0 = something found
   local out line
@@ -8375,8 +8442,8 @@ ai_status() {
   echo
 }
 ai_fetch() {   # $1 url $2 file
-  if command -v curl >/dev/null 2>&1; then curl -L -f -s --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 -o "$2" "$1" >>"$LOG" 2>&1
-  elif command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1" >>"$LOG" 2>&1
+  if command -v curl >/dev/null 2>&1; then curl -L -f -s --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 20 --speed-limit 512 --speed-time 60 -o "$2" "$1" >>"$LOG" 2>&1
+  elif command -v wget >/dev/null 2>&1; then wget -q -T 60 -O "$2" "$1" >>"$LOG" 2>&1
   else err "Neither curl nor wget is installed (Termux: pkg install curl)."; return 1; fi
 }
 ai_get_model() {   # $1 name -> the two model files in place and checked
@@ -8570,6 +8637,9 @@ ai_install_engine() {   # build ncnn (only the needed layers) and the inference 
     *) cfg=();;
   esac
   inst=$w/inst; jobs=$(nproc 2>/dev/null || echo 2)
+  local mem                                   # a C++ compile job needs about 700 MB; too many get killed by Android
+  mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 716800 }' /proc/meminfo 2>/dev/null)
+  [[ $mem =~ ^[0-9]+$ ]] && (( mem < jobs )) && jobs=$(( mem > 0 ? mem : 1 ))
   info "  Step 2/4: configuring ($arch) ..."
   cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
     -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
@@ -8580,7 +8650,8 @@ ai_install_engine() {   # build ncnn (only the needed layers) and the inference 
            -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1; } \
     || { err "  The configuration failed - see $lg"; return 1; }
   info "  Step 3/4: building ncnn with $jobs job(s) - the long part ..."
-  cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
+  { cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 \
+      || { warn "  The build stopped - trying again with one job (less memory) ..."; cmake --build "$w/build" -j 1 >>"$lg" 2>&1; }; } && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
   info "  Step 4/4: compiling the small AI tool ..."
   ai_write_tool "$w/vc_sr.cpp"
   "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
@@ -8614,7 +8685,7 @@ ai_ensure() {   # before an AI run: install what is missing (asks first when a p
 #   the chain it needs and nothing more:  deblock -> denoise -> deband -> upscale (lanczos) -> detail (CAS + clarity) -> tone / colour -> grain.
 #   Clean material is left alone; noisy / blocky / soft / dark / faded material gets exactly what it lacks. Everything is plain ffmpeg + awk.
 #   An AI upscaler (realesrgan / realsr / waifu2x ncnn, or your own command) is used when it is installed (--enhance-engine).
-ENH_MODE=0; ENH_PRESET=auto; ENH_LEVEL=2; ENH_SCALE=""; ENH_DENOISE=auto; ENH_DEBLOCK=auto; ENH_SHARPEN=auto; ENH_COLOR=auto; ENH_GRAIN=auto
+ENH_TOOL_MODE=""; ENH_MODE=0; ENH_PRESET=auto; ENH_LEVEL=2; ENH_SCALE=""; ENH_DENOISE=auto; ENH_DEBLOCK=auto; ENH_SHARPEN=auto; ENH_COLOR=auto; ENH_GRAIN=auto
 ENH_ENGINE=auto; ENH_AI_CMD=""; ENH_AI_MODEL=""; ENH_FPS=""; ENH_IMGFMT=""; ENH_VF=""; ENH_ANALYZE_ONLY=0; ENH_AI_MAXFRAMES=1500; ENH_AI_MAXMIN=180
 EN_NOISE=0; EN_BLOCK=1; EN_SOFT=0.64; EN_YAVG=110; EN_YLOW=25; EN_YHIGH=215; EN_SAT=40; EN_W=0; EN_H=0; EN_OUTW=0; EN_OUTH=0; EN_PLAN=""; ENH_D=""
 EN_PRE=""; EN_UP=""; EN_DET=""; EN_TONE=""; EN_GRAINF=""; EN_AI_KIND=""; EN_AI_FACTOR=4; EN_SF=1
@@ -8930,7 +9001,7 @@ enh_ai_video() {   # $1 video: frames -> AI upscaler -> encode (with the classic
     rm -rf -- "$ENH_D"; ENH_D=""; add_result "$name" "$(human "$in_sz")" "-" "-" "-" "SKIPPED (no space for AI)" "$src" ""; return 0
   fi
   info "  Step 1/3: taking the pictures out ($nfr) - this needs disk space: about $(( nfr * EN_W * EN_H / 400000 )) MB ..."
-  ffmpeg -nostdin -v error -y "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -vf "${EN_PRE:-null},setpts=N/(30*TB)" "${FPSMODE_OPT[@]}" "$ENH_D/in/%08d.png" 2>>"$LOG" || rc=1
+  ffmpeg -nostdin -v error -y "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -vf "${EN_PRE:-null},setpts=N/(30*TB)" "${FPSMODE_OPT[@]}" "${ENCTB_OPT[@]}" "$ENH_D/in/%08d.png" 2>>"$LOG" || rc=1
   if (( rc == 0 )); then
     local t1 t2 est ans
     mkdir -p "$ENH_D/p_in" "$ENH_D/p_out"; cp -f -- "$ENH_D/in/00000001.png" "$ENH_D/p_in/"
@@ -9017,14 +9088,15 @@ enh_tool_one() {   # menu tool: one picture or video with questions
   echo " 4) crisp     - more detail and clarity"
   echo " 5) clean     - only remove noise and block artefacts, nothing else"
   echo " 6) AI        - Real-ESRGAN (open source AI; downloads and builds itself the first time)"
-  t=$(ask "Which mode" "1")
+  t=${ENH_TOOL_MODE:-$(ask "Which mode" "1")}
   sv_m=$ENH_MODE; sv_p=$ENH_PRESET; sv_l=$ENH_LEVEL; sv_s=$ENH_SCALE
   sv_c=$CODEC; sv_q=$CRF; sv_sp=$SPEED; sv_h=$HEIGHT; sv_f=$FPS; sv_a=$AUDIO; sv_t=$TARGET_MB; sv_x=$SUFFIX; sv_pn=$PRESET_NAME; sv_par=$PARALLEL_JOBS
   sv_sub=$SUB_MODE; sv_ac=$AUTOCROP; sv_dn=$DENOISE; sv_sel=("${SELECTED[@]}")
   sv_eng=$ENH_ENGINE; sv_am=$AI_MODEL
   case $t in 2) ENH_PRESET=restore;; 3) ENH_PRESET=upscale;; 4) ENH_PRESET=crisp;; 5) ENH_PRESET=clean;; 6) ENH_PRESET=ai; ENH_ENGINE=ai
     echo " Model:  1) lite (fast)   2) standard (best quality, slow)   3) art (drawings / anime)"
-    case $(ask "Which model" "1") in 2) AI_MODEL=standard;; 3) AI_MODEL=art;; *) AI_MODEL=lite;; esac;; *) ENH_PRESET=auto;; esac
+    local md=1; [[ $AI_MODEL == standard ]] && md=2; [[ $AI_MODEL == art ]] && md=3
+    case $(ask "Which model" "$md") in 2) AI_MODEL=standard;; 3) AI_MODEL=art;; *) AI_MODEL=lite;; esac;; *) ENH_PRESET=auto;; esac
   [[ $ENH_PRESET == auto || $ENH_PRESET == restore ]] && { t=$(ask "Enlarge it?  (auto / none / 2x / 3x / 4x / 1080p / 2160p)" "auto"); ENH_SCALE=${t:-auto}; [[ $ENH_SCALE == auto ]] && ENH_SCALE=""; }
   enh_defaults; PARALLEL_JOBS=1; ENH_MODE=1
   enh_run "$src"; sv_n=$?
@@ -9332,6 +9404,14 @@ _stc_parallel() {
   cat "$ST_O/par.log"
   [[ -s $ST_O/par/p1_compressed.mkv && -s $ST_O/par/p2_compressed.mkv ]]
 }
+_stc_same_names() {   # two files with the same name, in parallel, relative output folder: both results must survive
+  mkdir -p "$ST_S/a" "$ST_S/b"; cp "$ST_S/v.mp4" "$ST_S/a/same.mp4"; cp "$ST_S/v.mp4" "$ST_S/b/same.mp4"
+  local f
+  for f in mkv mp4; do
+    ( cd "$ST_O" && _stv -y -j 2 -p fast --format "$f" -o rel "$ST_S/a/same.mp4" "$ST_S/b/same.mp4" ) || return 1
+    [[ -s $ST_O/rel/same_compressed.$f && -s $ST_O/rel/same_compressed_1.$f ]] || { echo "a result is missing ($f)"; return 1; }
+  done
+}
 _stc_installer() {
   (
     CONF_DIR=$ST_C/vidcompress; mkdir -p "$CONF_DIR"
@@ -9439,6 +9519,7 @@ selftest() {   # $1 quick (default) | full
     _st "AI engine, real run (if installed)" _stc_ai
     _st "enhancer (picture + video, 2x)" _stc_enhance
     _st "parallel batch + screen rotation"  _stc_parallel
+    _st "same names in parallel, both kept"  _stc_same_names
     _st "repair lab"                        _stc_lab
     _st "installer logic (fake packages)"   _stc_installer
   fi
@@ -9484,6 +9565,7 @@ main() {
   [[ $FRAME_STEP =~ ^[0-9]+$ ]] || FRAME_STEP=1
   [[ $FRAME_H =~ ^[0-9]+$ ]] || FRAME_H=0
   [[ $SCALER == lanczos ]] || SCALER=bicubic
+  case $AI_MODEL in lite|standard|art) ;; *) AI_MODEL=lite;; esac
   [[ $CORES == auto || $CORES == all || $CORES =~ ^[0-9]+([-,][0-9]+)*$ ]] || CORES=auto
   [[ $THREADS =~ ^[0-9]+$ ]] && (( THREADS <= 128 )) || THREADS=0
 
