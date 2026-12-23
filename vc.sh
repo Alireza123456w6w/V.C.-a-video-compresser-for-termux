@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress (vc) v3.9.0 - ffmpeg video compression toolkit for Termux
+#  VidCompress (vc) v3.9.1 - ffmpeg video compression toolkit for Termux
 #  Creator : W6W
 #  Website : offers-pishnahadat.vercel.app
 #
@@ -18,6 +18,11 @@
 #     vc --delogo video.mp4   # find the logo / watermark by itself and paint it out (NEW)
 #     vc -y -p target -t 95 video.mp4     # CLI: compress to ~95 MB
 #     vc -h                   # all options
+#
+#  What's new in 3.9.1:
+#   + FIXED: the ncnn AI tool now links Android's liblog and libandroid dependencies; linker errors are shown in the install output.
+#   + FIXED: a completed ncnn build is reused after an interrupted AI-tool install, and the previous install log is preserved.
+#   + AI setup installs build tools one at a time and the AI center shows a shorter status.
 #
 #  What's new in 3.9.0:
 #   + New menu design (grouped, two columns, adapts to the screen width; NO_COLOR respected) and an AI center (menu a).
@@ -317,7 +322,7 @@
 #     "after finishing" action
 # =============================================================================
 
-VERSION="3.9.0"
+VERSION="3.9.1"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vidcompress"
@@ -5243,7 +5248,7 @@ ai_menu() {
   while true; do
     clear_screen
     ui_title "AI center" "Real-ESRGAN on the CPU · model: $AI_MODEL"
-    ai_status
+    ai_status short
     ui_items "1|Enhance" "2|Model" "3|Install" "4|Delete AI" "b|Back"
     ui_read c || return
     case $c in
@@ -8412,6 +8417,13 @@ ai_model_info() {   # $1 lite|standard|art -> AI_MF (file name) AI_MB AI_MP (byt
   esac
 }
 ai_has_engine() { [[ -x $(ai_dir)/bin/vc_sr ]]; }
+ai_ncnn_ready() {
+  local inst=$1 commit
+  [[ -s $inst/lib/libncnn.a && -s $inst/include/ncnn/net.h && -s $inst/include/ncnn/cpu.h && -s $inst/include/ncnn/simpleocv.h ]] || return 1
+  [[ -s $inst/VC_NCNN_COMMIT ]] || return 1
+  IFS= read -r commit < "$inst/VC_NCNN_COMMIT"
+  [[ -n $commit && $commit == "$AI_NCNN_COMMIT"* ]]
+}
 ai_sha() { sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1; }
 ai_check_hash() {   # $1 file -> 0 when its SHA-256 is the expected one (the first time without a pin: remember it)
   local f=$1 n=${1##*/} sums=${1%/*}/SHA256SUMS have want="" p h x
@@ -8432,6 +8444,13 @@ ai_has_model() {   # $1 name
 ai_status() {
   local m d; d=$(ai_dir)
   printf '\n%s== AI engine (Real-ESRGAN on the CPU) ==%s\n' "$C_B" "$C_0"
+  if [[ ${1:-} == short ]]; then
+    if ai_has_engine; then ok "Engine: installed"; else warn "Engine: not installed"; fi
+    ai_model_info "$AI_MODEL"
+    if ai_has_model "$AI_MODEL"; then ok "Model $AI_MODEL: installed"
+    else printf '  - Model %s: not downloaded (%s)\n' "$AI_MODEL" "$(human $(( AI_MB + AI_MP )))"; fi
+    return
+  fi
   if ai_has_engine; then ok "Engine: installed ($d/bin/vc_sr)"; else warn "Engine: not installed  (vc --ai-install builds it, once)"; fi
   for m in lite standard art; do
     ai_model_info "$m"
@@ -8611,52 +8630,68 @@ VC_SR_CPP_EOF
 ai_install_engine() {   # build ncnn (only the needed layers) and the inference tool. rc 0 ok
   local d w cxx n keep offs=() arch cfg=() jobs lg inst
   ai_has_engine && return 0
-  d=$(ai_dir); w=$d/work; mkdir -p "$d/bin" "$w"; lg=$d/install.log; : > "$lg"
+  d=$(ai_dir); w=$d/work; mkdir -p "$d/bin" "$w"; lg=$d/install.log
+  if [[ -s $lg ]]; then mv -f -- "$lg" "$lg.previous" || { err "  Could not preserve the previous AI install log: $lg"; return 1; }; fi
+  : > "$lg"
   info "  Building the AI engine (ncnn + a small tool). This is done once and takes a few minutes (5-25 on a phone); the log: $lg"
   if command -v pkg >/dev/null 2>&1 && [[ -n ${PREFIX:-} ]]; then
-    info "  Termux: installing the build tools (git, cmake, make, clang, libomp) ..."
-    pkg install -y git cmake make clang libomp >>"$lg" 2>&1 || warn "  pkg install reported a problem - continuing if the tools exist."
+    info "  Termux: installing the build tools one at a time ..."
+    for n in git cmake make clang libomp; do
+      pkg install -y "$n" >>"$lg" 2>&1 || warn "  Could not install '$n' - continuing if the tool is already available."
+    done
   fi
   for n in git cmake make; do command -v "$n" >/dev/null 2>&1 || { err "  '$n' is missing - install it (Termux: pkg install $n) and run again."; return 1; }; done
   for n in clang++ c++ g++; do command -v "$n" >/dev/null 2>&1 && { cxx=$n; break; }; done
   [[ -n $cxx ]] || { err "  No C++ compiler found (Termux: pkg install clang)."; return 1; }
-  rm -rf -- "$w"; mkdir -p "$w"
-  info "  Step 1/4: getting ncnn $AI_NCNN_TAG ..."
-  git clone --quiet --depth 1 --branch "$AI_NCNN_TAG" https://github.com/Tencent/ncnn.git "$w/ncnn" >>"$lg" 2>&1 || { err "  Could not download ncnn from GitHub (is the internet on?)."; rm -rf -- "$w"; return 1; }
-  if [[ -n $AI_NCNN_COMMIT ]]; then
+  inst=$w/inst
+  if ai_ncnn_ready "$inst"; then
+    info "  Reusing the previously built ncnn library."
+  else
+    rm -rf -- "$w"; mkdir -p "$w"
+    info "  Step 1/4: getting ncnn $AI_NCNN_TAG ..."
+    git clone --quiet --depth 1 --branch "$AI_NCNN_TAG" https://github.com/Tencent/ncnn.git "$w/ncnn" >>"$lg" 2>&1 || { err "  Could not download ncnn from GitHub (is the internet on?)."; rm -rf -- "$w"; return 1; }
     n=$(git -C "$w/ncnn" rev-parse HEAD 2>/dev/null)
-    [[ $n == "$AI_NCNN_COMMIT"* ]] || { err "  The downloaded ncnn source is not the expected commit ($AI_NCNN_COMMIT, got ${n:0:7}) - not building it."; rm -rf -- "$w"; return 1; }
-    ok "  ncnn source checked: commit $n   (the full 40-character id; it can replace the short one in AI_NCNN_COMMIT)"
+    if [[ -n $AI_NCNN_COMMIT ]]; then
+      [[ $n == "$AI_NCNN_COMMIT"* ]] || { err "  The downloaded ncnn source is not the expected commit ($AI_NCNN_COMMIT, got ${n:0:7}) - not building it."; rm -rf -- "$w"; return 1; }
+      ok "  ncnn source checked: commit $n   (the full 40-character id; it can replace the short one in AI_NCNN_COMMIT)"
+    fi
+    # only the layers the Real-ESRGAN models use are built: the build is about 8x faster
+    keep=" concat convolution eltwise input prelu split binaryop interp pixelshuffle padding packing cast crop relu clip reshape flatten permute memorydata "
+    for n in $(grep -o 'ncnn_add_layer([A-Za-z0-9_]*' "$w/ncnn/src/CMakeLists.txt" | sed 's/.*(//' | tr 'A-Z' 'a-z'); do [[ $keep == *" $n "* ]] || offs+=(-DWITH_LAYER_"$n"=OFF); done
+    arch=$(uname -m)
+    case $arch in
+      x86_64|amd64) cfg=(-DNCNN_RUNTIME_CPU=OFF); grep -qw avx2 /proc/cpuinfo 2>/dev/null && cfg+=(-DNCNN_AVX2=ON) || cfg+=(-DNCNN_AVX2=OFF -DNCNN_AVX=OFF);;
+      *) cfg=();;
+    esac
+    jobs=$(nproc 2>/dev/null || echo 2)
+    local mem                                   # a C++ compile job needs about 700 MB; too many get killed by Android
+    mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 716800 }' /proc/meminfo 2>/dev/null)
+    [[ $mem =~ ^[0-9]+$ ]] && (( mem < jobs )) && jobs=$(( mem > 0 ? mem : 1 ))
+    info "  Step 2/4: configuring ($arch) ..."
+    cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+      -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
+      -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1 \
+      || { warn "  OpenMP was not found - building without it (slower)."; rm -rf -- "$w/build"
+           cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
+             -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
+             -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1; } \
+      || { err "  The configuration failed - see $lg"; return 1; }
+    info "  Step 3/4: building ncnn with $jobs job(s) - the long part ..."
+    { cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 \
+        || { warn "  The build stopped - trying again with one job (less memory) ..."; cmake --build "$w/build" -j 1 >>"$lg" 2>&1; }; } && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
+    printf '%s\n' "$n" > "$inst/VC_NCNN_COMMIT"
+    ai_ncnn_ready "$inst" || { err "  The installed ncnn files are incomplete - see $lg"; return 1; }
   fi
-  # only the layers the Real-ESRGAN models use are built: the build is about 8x faster
-  keep=" concat convolution eltwise input prelu split binaryop interp pixelshuffle padding packing cast crop relu clip reshape flatten permute memorydata "
-  for n in $(grep -o 'ncnn_add_layer([A-Za-z0-9_]*' "$w/ncnn/src/CMakeLists.txt" | sed 's/.*(//' | tr 'A-Z' 'a-z'); do [[ $keep == *" $n "* ]] || offs+=(-DWITH_LAYER_"$n"=OFF); done
-  arch=$(uname -m)
-  case $arch in
-    x86_64|amd64) cfg=(-DNCNN_RUNTIME_CPU=OFF); grep -qw avx2 /proc/cpuinfo 2>/dev/null && cfg+=(-DNCNN_AVX2=ON) || cfg+=(-DNCNN_AVX2=OFF -DNCNN_AVX=OFF);;
-    *) cfg=();;
-  esac
-  inst=$w/inst; jobs=$(nproc 2>/dev/null || echo 2)
-  local mem                                   # a C++ compile job needs about 700 MB; too many get killed by Android
-  mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 716800 }' /proc/meminfo 2>/dev/null)
-  [[ $mem =~ ^[0-9]+$ ]] && (( mem < jobs )) && jobs=$(( mem > 0 ? mem : 1 ))
-  info "  Step 2/4: configuring ($arch) ..."
-  cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
-    -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
-    -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1 \
-    || { warn "  OpenMP was not found - building without it (slower)."; rm -rf -- "$w/build"
-         cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
-           -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
-           -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1; } \
-    || { err "  The configuration failed - see $lg"; return 1; }
-  info "  Step 3/4: building ncnn with $jobs job(s) - the long part ..."
-  { cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 \
-      || { warn "  The build stopped - trying again with one job (less memory) ..."; cmake --build "$w/build" -j 1 >>"$lg" 2>&1; }; } && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
   info "  Step 4/4: compiling the small AI tool ..."
   ai_write_tool "$w/vc_sr.cpp"
-  "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
-    || "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
-    || { err "  Compiling the tool failed - see $lg"; return 1; }
+  if ! "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -llog -landroid -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
+    && ! "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -llog -landroid -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
+    && ! "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
+    && ! "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1; then
+    err "  Linking the AI tool failed. Recent linker output from $lg:"
+    tail -n 25 "$lg"
+    return 1
+  fi
   rm -rf -- "$w"
   ai_has_engine || { err "  The tool was not produced."; return 1; }
   ok "  AI engine installed."

@@ -2,6 +2,16 @@
 
 All notable user-facing changes documented here are based on the version history embedded in [`vc.sh`](vc.sh). The entries below summarize the script's own documented release history; they do not imply that every version has a separate Git tag.
 
+## [3.9.1]
+
+### Fixed
+- Added Android `liblog` and `libandroid` link dependencies for the AI tool, with linker errors shown when compilation fails.
+- Reuse a completed ncnn build when an AI tool install was interrupted, instead of rebuilding ncnn.
+
+### Improved
+- Install AI build tools one package at a time and preserve the previous AI install log.
+- Shortened the AI center's engine and model status display.
+
 ## [3.9.0]
 
 ### Added
@@ -252,7 +262,7 @@ All notable user-facing changes documented here are based on the version history
 
 ## Versioning notes
 
-- Current script version documented in `vc.sh`: **3.9.0**.
+- Current script version documented in `vc.sh`: **3.9.1**.
 - This changelog follows the version history embedded in the script.
 - Optional encoders and FFmpeg filters depend on the FFmpeg build installed on the device. Run `vc --doctor` to inspect available components.
 - For installation and usage instructions, see [`README.md`](README.md).
