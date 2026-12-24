@@ -8,7 +8,7 @@
 
 Compress, repair, subtitle, stabilize, inspect and organize videos directly on Android.
 
-![Version](https://img.shields.io/badge/version-3.9.1-blue)
+![Version](https://img.shields.io/badge/version-3.9.2-blue)
 ![Shell](https://img.shields.io/badge/shell-bash-4EAA25)
 ![Platform](https://img.shields.io/badge/platform-Termux%20%2F%20Android-brightgreen)
 ![Engine](https://img.shields.io/badge/engine-ffmpeg-007808)
@@ -32,7 +32,8 @@ Compress, repair, subtitle, stabilize, inspect and organize videos directly on A
 - ⚡ **Speed Lab & Auto-Tune:** benchmark presets and CPU configurations on your own device.
 - 🔐 **`.w6w` encrypted vault:** package and manage videos, pictures, audio, text, scripts and subtitles with integrity and manifest validation.
 - 🧪 **Built-in self-test:** run quick, full or AI self-tests, including process-group timeout protection.
-- 📱 **Designed for phones:** grouped, adaptive two-column menus, an AI center, video finder, folder browser and progress display.
+- 📱 **Designed for phones:** grouped, adaptive menus, an AI center, video finder, folder browser and animated progress display.
+- 🧾 **Log Center:** collect diagnostics, copy or save a report, share logs and review recorded warnings and errors.
 
 ## 📦 Installation (Termux)
 
@@ -336,7 +337,7 @@ Created by **W6W**.
 
 فشرده‌سازی، تعمیر، مدیریت زیرنویس، تثبیت تصویر، استخراج فریم و ابزارهای کاربردی ویدیویی؛ همه در یک اسکریپت Bash.
 
-![Version](https://img.shields.io/badge/version-3.9.1-blue)
+![Version](https://img.shields.io/badge/version-3.9.2-blue)
 
 ## ✨ قابلیت‌ها
 
@@ -351,7 +352,8 @@ Created by **W6W**.
 - ⚡ آزمایشگاه سرعت و Auto-Tune برای سنجش عملکرد دستگاه.
 - 🔐 گاوصندوق رمزگذاری‌شده `.w6w` برای نگهداری فایل‌های رسانه‌ای و متنی با اعتبارسنجی و بررسی یکپارچگی.
 - 🧪 تست خودکار کامل، سریع و AI برای بررسی عملکرد ابزارها.
-- 📱 رابط منویی گروه‌بندی‌شده و دوستدار گوشی با چیدمان دوستونهٔ تطبیقی، مرکز هوش مصنوعی، مرورگر ویدیوها و نمایش پیشرفت عملیات.
+- 📱 رابط گروه‌بندی‌شده و دوستدار گوشی با مرکز هوش مصنوعی، مرورگر ویدیوها و نمایش متحرک پیشرفت عملیات.
+- 🧾 مرکز گزارش برای جمع‌آوری اطلاعات عیب‌یابی، کپی یا ذخیره گزارش، اشتراک‌گذاری گزارش‌ها و مرور هشدارها و خطاها.
 
 ## 📦 نصب در Termux
 

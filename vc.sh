@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  VidCompress (vc) v3.9.1 - ffmpeg video compression toolkit for Termux
+#  VidCompress (vc) v3.9.2 - ffmpeg video compression toolkit for Termux
 #  Creator : W6W
 #  Website : offers-pishnahadat.vercel.app
 #
@@ -19,10 +19,16 @@
 #     vc -y -p target -t 95 video.mp4     # CLI: compress to ~95 MB
 #     vc -h                   # all options
 #
+#  What's new in 3.9.2:
+#   + New progress display everywhere: animated, with a bar, percent, stage, elapsed and remaining time.
+#   + LOG CENTER (menu g, vc --logs, vc --report): one report with everything, copied to the clipboard,
+#     saved to Download or shared. Warnings and errors are kept in a journal.
+#   + Prerequisites: only what is missing is installed (new group: vc --setup ai); libomp is no longer asked for.
+#
 #  What's new in 3.9.1:
-#   + FIXED: the ncnn AI tool now links Android's liblog and libandroid dependencies; linker errors are shown in the install output.
-#   + FIXED: a completed ncnn build is reused after an interrupted AI-tool install, and the previous install log is preserved.
-#   + AI setup installs build tools one at a time and the AI center shows a shorter status.
+#   + FIXED (AI install on Termux): the small AI tool was linked with ncnn only; ncnn on Android also needs liblog / libandroid.
+#   + A ncnn build from an earlier, unfinished install is used again (no second long build); link errors are shown on screen.
+#   + Build tools are installed one by one; the previous install log is kept; shorter AI status in the AI center.
 #
 #  What's new in 3.9.0:
 #   + New menu design (grouped, two columns, adapts to the screen width; NO_COLOR respected) and an AI center (menu a).
@@ -322,13 +328,14 @@
 #     "after finishing" action
 # =============================================================================
 
-VERSION="3.9.1"
+VERSION="3.9.2"
 CREATOR="W6W"
 WEBSITE="offers-pishnahadat.vercel.app"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vidcompress"
 CONF="$CONF_DIR/settings.conf"
 PROF_DIR="$CONF_DIR/profiles"
 LOG="$CONF_DIR/last_run.log"
+JOURNAL="$CONF_DIR/logs/journal.log"
 VIDEO_EXT='mp4|m4v|mov|qt|mkv|mk3d|webm|avi|divx|xvid|wmv|asf|wm|flv|f4v|3gp|3g2|3gpp|mpg|mpeg|mpe|m1v|m2v|mpv|ts|m2ts|mts|m2t|tp|trp|vob|ogv|ogm|rm|rmvb|mxf|dv|dif|mj2|y4m|ivf|nut|gxf|amv|bik|smk|vro|evo|wtv|dvr-ms|mjpeg|mjpg|h264|264|h265|265|hevc|avc|vc1|lrv|insv|mp4v'
 SETTING_VARS="CODEC CRF VBR SPEED HEIGHT FPS ABR AUDIO TARGET_MB DENOISE STRIP_META OUTDIR SUFFIX PRESET_NAME PARALLEL_JOBS KEEP_SUBS SUB_MODE SUB_FILE SUB_LANG SUB_SIZE SUB_COLOR OUT_EXT FINISH_ACTION SKIP_DONE FRAME_FMT FRAME_Q FRAME_STEP FRAME_H SCALER CORES THREADS DEINT AUTOCROP AI_MODEL"
 PRESET_LIST="balanced quality small tiny social compat fast turbo target hardware av1 web"
@@ -340,10 +347,114 @@ if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
 else
   C_B=; C_D=; C_R=; C_G=; C_Y=; C_C=; C_0=
 fi
-ok()   { printf '%s\n' "${C_G}✔ $*${C_0}"; }
-warn() { printf '%s\n' "${C_Y}! $*${C_0}" >&2; }
-err()  { printf '%s\n' "${C_R}✘ $*${C_0}" >&2; }
-info() { printf '%s\n' "${C_C}$*${C_0}"; }
+ui_clear() { (( ${SPIN_DEPTH:-0} > 0 )) && [[ -t 2 ]] && printf '\r\033[K' >&2; return 0; }
+journal()  {   # $1 kind $2 text : the history of warnings and errors (used by the log center)
+  [[ -n ${JOURNAL:-} ]] || return 0
+  [[ -d ${JOURNAL%/*} ]] || mkdir -p "${JOURNAL%/*}" 2>/dev/null || return 0
+  local t='~'
+  printf '%(%F %T)T %-4s %s\n' -1 "$1" "${2//"$HOME"/$t}" >> "$JOURNAL" 2>/dev/null; return 0
+}
+ok()   { ui_clear; printf '%s\n' "${C_G}✔ $*${C_0}"; }
+warn() { ui_clear; journal WARN "$*"; printf '%s\n' "${C_Y}! $*${C_0}" >&2; }
+err()  { ui_clear; journal ERR "$*"; printf '%s\n' "${C_R}✘ $*${C_0}" >&2; }
+info() { ui_clear; printf '%s\n' "${C_C}$*${C_0}"; }
+
+# ========================================================== PROGRESS DISPLAY (v3.9.2)
+SPIN_PID=""; SPIN_DEPTH=0; SPIN_FILE=""; UI_TICK=0; UI_TASK_PID=""; UI_FILE=""; UI_DIR=""; UI_TOTAL=0
+case ${VC_ASCII:+no}${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+  no*) UI_SPIN=('|' '/' '-' '\'); UI_PART=('' '' '' '' '' '' '' ''); UI_FULL='#'; UI_VOID='.';;
+  *[Uu][Tt][Ff]*) UI_SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏); UI_PART=('' ▏ ▎ ▍ ▌ ▋ ▊ ▉); UI_FULL=█; UI_VOID=░;;
+  *) UI_SPIN=('|' '/' '-' '\'); UI_PART=('' '' '' '' '' '' '' ''); UI_FULL='#'; UI_VOID='.';;
+esac
+ui_mmss() { local s=$1; if (( s >= 3600 )); then printf -v UI_T '%d:%02d:%02d' $(( s / 3600 )) $(( s % 3600 / 60 )) $(( s % 60 )); else printf -v UI_T '%02d:%02d' $(( s / 60 )) $(( s % 60 )); fi; }
+ui_bar() {   # $1 percent $2 width -> UI_BAR
+  local p=$1 w=$2 u f r a b
+  (( p < 0 )) && p=0; (( p > 100 )) && p=100
+  u=$(( p * w * 8 / 100 )); f=$(( u / 8 )); r=$(( u % 8 ))
+  printf -v a '%*s' "$f" ''; a=${a// /$UI_FULL}
+  if (( f < w && r > 0 )) && [[ -n ${UI_PART[r]} ]]; then a+=${UI_PART[r]}; f=$(( f + 1 )); fi
+  printf -v b '%*s' "$(( w - f ))" ''; UI_BAR=$a${b// /$UI_VOID}
+}
+ui_line() {   # $1 label $2 percent ("" = unknown) $3 extra ("a · b") : redraws ONE line that never wraps
+  local label=$1 pct=$2 extra=${3:-} cols w frame
+  [[ -n ${TERM_COLS:-} ]] || refresh_cols
+  cols=$(( TERM_COLS - 1 )); (( cols < 24 )) && cols=24
+  frame=${UI_SPIN[UI_TICK % ${#UI_SPIN[@]}]}; UI_TICK=$(( UI_TICK + 1 ))
+  if [[ -z $pct ]]; then
+    (( ${#label} + ${#extra} + 4 > cols )) && extra=${extra##*· }
+    (( ${#label} + ${#extra} + 4 > cols )) && label=${label:0:cols - ${#extra} - 4}
+    printf '\r\033[K %s%s%s %s %s%s%s' "$C_C" "$frame" "$C_0" "$label" "$C_D" "$extra" "$C_0"; return 0
+  fi
+  (( ${#label} > cols * 2 / 5 )) && label=${label:0:cols * 2 / 5}
+  w=$(( cols / 3 )); (( w > 24 )) && w=24; (( w < 6 )) && w=6          # the bar keeps its width while the text beside it changes
+  while [[ -n $extra ]] && (( ${#label} + w + ${#extra} + 11 > cols )); do      # drop the last items until the line fits
+    if [[ $extra == *" · "* ]]; then extra=${extra% · *}; else extra=""; fi
+  done
+  ui_bar "$pct" "$w"
+  printf '\r\033[K %s%s%s %s %s%s%s %3d%% %s%s%s' "$C_C" "$frame" "$C_0" "$label" "$C_G" "$UI_BAR" "$C_0" "$pct" "$C_D" "$extra" "$C_0"
+}
+spin_start() {   # $1 label : a moving line with the time, until spin_stop (spin_set adds percent / stage). Nests safely; only on a screen
+  SPIN_DEPTH=$(( SPIN_DEPTH + 1 ))
+  (( SPIN_DEPTH == 1 && ! ${SIMPLE:-0} )) && [[ -t 2 ]] || return 0
+  SPIN_FILE="${TMPDIR:-${PREFIX:-}/tmp}/vcspin.$$.$RANDOM"
+  : > "$SPIN_FILE" 2>/dev/null || SPIN_FILE=/dev/null
+  (
+    trap 'exit 0' TERM
+    t0=$SECONDS; p=""; e=""
+    while :; do
+      if IFS='|' read -r np ne < "$SPIN_FILE" 2>/dev/null; then p=$np; e=$ne; fi
+      ui_mmss $(( SECONDS - t0 )); ui_line "$1" "$p" "${e:+$e · }$UI_T"; sleep 0.2
+    done
+  ) >&2 &
+  SPIN_PID=$!
+}
+spin_set() { [[ -n $SPIN_PID ]] && printf '%s|%s\n' "$1" "${2:-}" > "$SPIN_FILE" 2>/dev/null; return 0; }
+spin_stop() {
+  (( SPIN_DEPTH > 0 )) && SPIN_DEPTH=$(( SPIN_DEPTH - 1 ))
+  (( SPIN_DEPTH == 0 )) && [[ -n $SPIN_PID ]] || return 0
+  kill "$SPIN_PID" 2>/dev/null; wait "$SPIN_PID" 2>/dev/null; SPIN_PID=""
+  [[ $SPIN_FILE == /dev/null ]] || rm -f -- "$SPIN_FILE"
+  printf '\r\033[K' >&2
+}
+ui_task() {   # $1 label $2 log $3 percent-reader ("-" = none), then the command: own process group, live line, result line
+  local label=$1 log=$2 reader=$3 pid rc t0=$SECONDS pct="" extra el k=0 anim=0
+  shift 3
+  [[ -t 1 ]] && (( ! ${SIMPLE:-0} )) && anim=1
+  (( anim )) || info "  $label ..."
+  set -m
+  "$@" >>"$log" 2>&1 </dev/null &
+  pid=$!
+  set +m
+  UI_TASK_PID=$pid
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( anim )); then
+      [[ $reader != - ]] && (( k % 4 == 0 )) && pct=$("$reader" "$log")
+      [[ $pct =~ ^[0-9]+$ ]] || pct=""
+      el=$(( SECONDS - t0 )); ui_mmss "$el"; extra=$UI_T
+      if [[ -n $pct ]] && (( pct >= 3 && pct < 100 && el >= 5 )); then ui_mmss $(( el * (100 - pct) / pct )); extra="left $UI_T · $extra"; fi
+      ui_line "$label" "$pct" "$extra"
+    fi
+    k=$(( k + 1 )); sleep 0.2
+  done
+  wait_pid "$pid"; rc=$?
+  UI_TASK_PID=""
+  ui_mmss $(( SECONDS - t0 ))
+  (( anim )) && printf '\r\033[K'
+  if (( rc == 0 )); then printf ' %s✔%s %s %s%s%s\n' "$C_G" "$C_0" "$label" "$C_D" "$UI_T" "$C_0"
+  else printf ' %s✘%s %s %s%s%s\n' "$C_R" "$C_0" "$label" "$C_D" "$UI_T" "$C_0"; fi
+  return "$rc"
+}
+ui_overall() {   # $1 files done $2 files total (uses BATCH_T0)
+  local el=$(( SECONDS - BATCH_T0 )) p=$(( $1 * 100 / $2 )) x
+  ui_bar "$p" 16; ui_mmss "$el"; x=$UI_T
+  if (( $1 > 0 )); then ui_mmss $(( el * ($2 - $1) / $1 )); x+=" · left ~$UI_T"; fi
+  printf '\n %sAll files%s %s%s%s %d/%d · %s\n' "$C_D" "$C_0" "$C_G" "$UI_BAR" "$C_0" "$1" "$2" "$x"
+}
+_pct_cmake() { local t; t=$(tail -c 4000 "$1" 2>/dev/null | grep -oE '^\[ *[0-9]+%\]|^\[[0-9]+/[0-9]+\]' | tail -n1); t=${t//[\[\] ]/}
+  if [[ $t == *% ]]; then echo "${t%\%}"; elif [[ $t == */[1-9]* ]]; then echo $(( ${t%/*} * 100 / ${t#*/} )); fi; }
+_pct_git()   { local t; t=$(tail -c 600 "$1" 2>/dev/null | tr '\r' '\n' | grep -E 'Receiving objects|Resolving deltas|Updating files' | tail -n1); [[ $t =~ ([0-9]+)% ]] && echo "${BASH_REMATCH[1]}"; }
+_pct_size()  { local z; z=$(stat -c %s -- "$UI_FILE" 2>/dev/null) || return 0; (( UI_TOTAL > 0 )) && echo $(( z * 100 / UI_TOTAL )); }
+_pct_count() { local c; c=$(find "$UI_DIR" -maxdepth 1 -name '*.png' 2>/dev/null | wc -l); (( UI_TOTAL > 0 )) && echo $(( c * 100 / UI_TOTAL )); }
 
 # ------------------------------------------------------------------- state ---
 SELECTED=()
@@ -1304,7 +1415,8 @@ diag_probe() {   # $1 file -> D_* fields; fails when there is no video stream (d
   return 0
 }
 
-diag_vfr_scan() {   # $1 file -> D_VFR D_FPSMED D_VFRBAD D_VFRDUP D_VFRN D_ROUND D_TSX
+diag_vfr_scan() { spin_start "frame timing"; diag_vfr_scan_run "$@"; local rc=$?; spin_stop; return $rc; }
+diag_vfr_scan_run() {   # $1 file -> D_VFR D_FPSMED D_VFRBAD D_VFRDUP D_VFRN D_ROUND D_TSX
   # Samples three sections of the file (start / middle / near the end) so
   # timing problems hiding deep inside a movie are found too. Finds:
   #   D_VFR=1   variable frame rate (frames at genuinely uneven intervals)
@@ -1574,15 +1686,20 @@ run_ffmpeg() {   # run_ffmpeg LABEL PASS_INDEX PASS_TOTAL <ffmpeg args...>
     return $?
   fi
   [[ -n $TERM_COLS ]] || refresh_cols
-  w=$(( TERM_COLS - 34 )); (( w < 8 )) && w=8; (( w > 28 )) && w=28
   secs_us "${EDUR:-0}"; edur_us=$SECS_US; (( edur_us < 1 )) && edur_us=1
+  local anim=0; [[ -t 1 ]] && anim=1
   ffmpeg -nostdin -hide_banner -loglevel error -progress pipe:1 -nostats "${STATS_OPT[@]}" -y "$@" 2>>"${LOGF:-$LOG}" |
   {
-    # pure-bash progress: no awk / sub-shell is started for any update
-    local cur=0 spd=0 key val pct eta fr tot rem es sp="" filled b1 b2 f3
-    while IFS='=' read -r key val; do
+    # pure-bash progress; a short read timeout keeps the spinner moving while ffmpeg is quiet
+    local cur=0 spd=0 key val pct=0 es sp="" f3 line buf="" st size=0 extra="starting" name=${label:-encoding}
+    while :; do
+      if (( anim )); then IFS= read -r -t 0.25 line; st=$?; else IFS= read -r line; st=$?; fi
+      if (( st > 128 )); then buf+=$line; ui_line "$name" "$pct" "$extra"; continue; fi
+      (( st != 0 )) && break
+      line=$buf$line; buf=""; key=${line%%=*}; val=${line#*=}
       case $key in
         out_time_us|out_time_ms) [[ $val =~ ^[0-9]+$ ]] && cur=$val;;
+        total_size) [[ $val =~ ^[0-9]+$ ]] && size=$val;;
         speed)
           val=${val//[x ]/}
           if [[ $val =~ ^([0-9]+)(\.([0-9]+))?$ ]]; then
@@ -1590,22 +1707,18 @@ run_ffmpeg() {   # run_ffmpeg LABEL PASS_INDEX PASS_TOTAL <ffmpeg args...>
           else spd=0; sp=""; fi;;
         progress)
           (( cur > edur_us )) && cur=$edur_us
-          tot=$(( pt * edur_us ))
-          pct=$(( ((pi - 1) * edur_us + cur) * 100 / tot ))
-          if (( spd > 0 )); then
-            rem=$(( (pt - pi) * edur_us + edur_us - cur ))
-            es=$(( rem / (spd * 1000) ))
-            printf -v eta '%02d:%02d:%02d' $(( es / 3600 )) $(( es % 3600 / 60 )) $(( es % 60 ))
-          else eta='--:--:--'; fi
-          filled=$(( pct * w / 100 ))
-          printf -v b1 '%*s' "$filled" ''; printf -v b2 '%*s' "$(( w - filled ))" ''
-          printf '\r\033[K%s[%s%s] %3d%% %s ETA %s' "${label:+$label }" "${b1// /#}" "${b2// /.}" "$pct" "${sp:---}" "$eta"
-          ;;
+          pct=$(( ((pi - 1) * edur_us + cur) * 100 / (pt * edur_us) ))
+          extra=""
+          if (( spd > 0 )); then es=$(( ((pt - pi) * edur_us + edur_us - cur) / (spd * 1000) )); ui_mmss "$es"; extra="left $UI_T"; fi
+          (( pt > 1 )) && extra+="${extra:+ · }pass $pi/$pt"
+          [[ -n $sp ]] && extra+="${extra:+ · }$sp"
+          (( size > 1048576 )) && extra+="${extra:+ · }$(( size / 1048576 )) MB"
+          (( anim )) && ui_line "$name" "$pct" "$extra";;
       esac
     done
   }
   rc=${PIPESTATUS[0]}
-  printf '\r\033[K'
+  (( anim )) && printf '\r\033[K'
   return "$rc"
 }
 
@@ -1735,8 +1848,8 @@ _commit_out() {   # $1 built tmp, $2 final path -> 0 = the file is in place
   while kill -0 "$copid" 2>/dev/null; do
     p=$(fsize "$dst.vcmove"); (( sz > 0 )) && p=$(( p * 100 / sz )) || p=0
     (( p > 100 )) && p=100
-    printf '\r  %3d%%' "$p"
-    sleep 0.4
+    [[ -t 1 ]] && ui_line "saving" "$p" "$(( p * sz / 100 / 1048576 )) of $(( sz / 1048576 )) MB"
+    sleep 0.25
   done
   wait_pid "$copid"; rc=$?
   printf '\r\033[K'
@@ -1787,7 +1900,8 @@ container_rules() {   # sets CT_* for OUT_EXT and nudges CODEC/OUT_EXT when they
   return 0
 }
 
-autocrop_find() {   # $1 src -> CROP_VF ("crop=W:H:X:Y" or ""): black bars measured at 3 points, applied only when they agree
+autocrop_find() { spin_start "checking black bars"; autocrop_find_run "$@"; local rc=$?; spin_stop; return $rc; }
+autocrop_find_run() {   # $1 src -> CROP_VF ("crop=W:H:X:Y" or ""): black bars measured at 3 points, applied only when they agree
   local src=$1 st pos t out crop fw="" fh="" n=0 ux0=99999 uy0=99999 ux1=0 uy1=0 i dx
   local -a CX=() CY=() CR=() CB=()
   local w h x y W H
@@ -1821,7 +1935,8 @@ autocrop_find() {   # $1 src -> CROP_VF ("crop=W:H:X:Y" or ""): black bars measu
   info "  Black bars found: ${fw}x${fh} -> ${W}x${H}"
   return 0
 }
-compress_decode_ok() {   # $1 output -> 0 only if the WHOLE file decodes without a single error (used before deleting an original)
+compress_decode_ok() { spin_start "verifying output"; compress_decode_ok_run "$@"; local rc=$?; spin_stop; return $rc; }
+compress_decode_ok_run() {   # $1 output -> 0 only if the WHOLE file decodes without a single error (used before deleting an original)
   local e rc
   e=$(mktemp) || return 1
   ffmpeg -nostdin -v error -i "$1" -map 0:v:0 -map '0:a?' -f null - 2>"$e"; rc=$?
@@ -2085,8 +2200,9 @@ par_reap() {   # drop finished jobs from PIDS/PIDX, print what they said
   done
   PIDS=("${keep_p[@]}"); PIDX=("${keep_i[@]}")
 }
-par_progress() {   # one updating line: [1/3] 42% 1.3x  [2/3] 17% ...
-  local k idx meta chunk t sp pct line="" edur pi pt tail
+par_progress() {   # one moving line: overall bar, then every running job
+  local k idx meta chunk t sp pct line="" edur pi pt tail sum=0 fin all
+  [[ -t 1 ]] || return 0
   for k in "${!PIDX[@]}"; do
     idx=${PIDX[k]}; pct="..."; sp=""
     if [[ -s $BATCH_TMP/prog_$idx.meta ]] && read -r edur pi pt < "$BATCH_TMP/prog_$idx.meta" && (( edur > 0 )); then
@@ -2096,13 +2212,14 @@ par_progress() {   # one updating line: [1/3] 42% 1.3x  [2/3] 17% ...
         (( t > edur )) && t=$edur
         pct="$(( ((pi - 1) * edur + t) * 100 / (pt * edur) ))%"
       fi
-      if [[ $chunk == *speed=* ]]; then sp=${chunk##*speed=}; sp=${sp%%$'\n'*}; sp=${sp// /}; [[ $sp == N/A ]] && sp=""; fi
     fi
-    line+="[$idx/$PAR_N] $pct${sp:+ $sp}   "
+    [[ $pct == *% ]] && sum=$(( sum + ${pct%\%} ))
+    line+="${line:+ · }#$idx $pct"
   done
-  line+="| $(fmt_time $(( SECONDS - BATCH_T0 )))"
-  [[ -n $TERM_COLS ]] || refresh_cols
-  printf '\r\033[K%s' "${line:0:$(( TERM_COLS - 1 ))}"
+  fin=$(( ${PAR_STARTED:-0} - ${#PIDX[@]} )); (( fin < 0 )) && fin=0
+  all=$(( (fin * 100 + sum) / PAR_N ))
+  ui_mmss $(( SECONDS - BATCH_T0 ))
+  ui_line "$fin/$PAR_N done" "$all" "$UI_T · $line"
 }
 par_batch() {   # runs JOBFN over SELECTED, up to PARALLEL_JOBS at a time, with a live progress line
   local n=${#SELECTED[@]} i=0 f jobs=$PARALLEL_JOBS
@@ -2110,10 +2227,10 @@ par_batch() {   # runs JOBFN over SELECTED, up to PARALLEL_JOBS at a time, with 
   PAR_N=$n
   (( jobs > n )) && jobs=$n
   for f in "${SELECTED[@]}"; do
-    i=$(( i + 1 ))
+    i=$(( i + 1 )); PAR_STARTED=$(( i - 1 ))
     while (( ${#PIDS[@]} >= jobs )); do
       par_reap
-      (( ${#PIDS[@]} >= jobs )) && { par_progress; sleep 1; }
+      (( ${#PIDS[@]} >= jobs )) && { par_progress; sleep 0.25; }
     done
     printf '\r\033[K%s[%d/%d] %s%s\n' "$C_B" "$i" "$n" "$(trunc "$(basename -- "$f")")" "$C_0"
     (
@@ -2122,9 +2239,10 @@ par_batch() {   # runs JOBFN over SELECTED, up to PARALLEL_JOBS at a time, with 
     ) >"$BATCH_TMP/out_$i" 2>&1 &
     PIDS+=($!); PIDX+=("$i")
   done
+  PAR_STARTED=$n
   while (( ${#PIDS[@]} > 0 )); do
     par_reap
-    (( ${#PIDS[@]} > 0 )) && { par_progress; sleep 1; }
+    (( ${#PIDS[@]} > 0 )) && { par_progress; sleep 0.25; }
   done
   printf '\r\033[K'
 }
@@ -2169,6 +2287,7 @@ run_batch() {
     cat "$BATCH_TMP"/log_* >> "$LOG" 2>/dev/null
   else
     for f in "${SELECTED[@]}"; do
+      (( n > 1 )) && ui_overall "$i" "$n"
       i=$(( i + 1 ))
       printf '\n%s[%d/%d] %s%s\n' "$C_B" "$i" "$n" "$(trunc "$(basename -- "$f")")" "$C_0"
       compress_file "$f" "$i" "$n"
@@ -2194,6 +2313,7 @@ print_summary() {
   fi
   (( BATCH_T0 > 0 )) && printf '%sTime :%s %s\n' "$C_B" "$C_0" "$(fmt_time $(( SECONDS - BATCH_T0 )))"
   printf 'Done: %d ok, %d failed.  Log: %s\n' "$N_OK" "$N_FAIL" "$(pretty "$LOG")"
+  (( N_FAIL > 0 )) && info "Copy an error report for support:  menu g, or  vc --report"
 }
 
 # ------------------------------------------------------ size estimate (test) ---
@@ -3168,7 +3288,8 @@ space_check() {   # $1 destination dir  $2 bytes needed -> 0 = enough room (chec
   fi
   return 0
 }
-repair_verify() {   # $1 output  $2 expected duration  $3 slack seconds  (needs diag_probe of the OUTPUT just done)
+repair_verify() { spin_start "checking the result"; repair_verify_run "$@"; local rc=$?; spin_stop; return $rc; }
+repair_verify_run() {   # $1 output  $2 expected duration  $3 slack seconds  (needs diag_probe of the OUTPUT just done)
   local out=$1 exp=$2 slack=${3:-0} dd gap te
   local -a issues=()
   VERIFY_OK=1; VERIFY_NOTE=""
@@ -3295,7 +3416,7 @@ repair_lab() {   # $1 video  $2 optional healthy reference file
   mkdir -p "$CONF_DIR"; : > "$LOG"
   for i in "${!LAB_M[@]}"; do
     m=${LAB_M[i]}
-    printf '  %-18s %srunning...%s' "$(repair_lab_label "$m")" "$C_D" "$C_0"
+    spin_start "$(repair_lab_label "$m")"; spin_set $(( i * 100 / ${#LAB_M[@]} )) "method $(( i + 1 ))/${#LAB_M[@]}"
     now_us; t0=$NOW_US
     mkdir -p "$td/$m"
     case $m in
@@ -3316,6 +3437,7 @@ repair_lab() {   # $1 video  $2 optional healthy reference file
         diag_report "$out" >/dev/null 2>&1; r_np[i]=$DIAG_NPROBS
       else r_note[i]="result cannot be read"; fi
     else r_note[i]="nothing produced"; fi
+    spin_stop
     printf '\r\033[K'
     if [[ -n $out && -s $out ]]; then
       np=${r_np[i]}
@@ -4084,6 +4206,7 @@ make_thumb() {
     2) iv=$(awk -v d="$DUR" 'BEGIN{ if (d<9) d=9; printf "%.3f", d/9 }')
        out=$(unique_file "$(dirname -- "$src")" "${base}_sheet" "jpg")
        info "Building 3x3 contact sheet..."
+       spin_start "contact sheet"
        if ffmpeg -nostdin -hide_banner -loglevel error -y -skip_frame nokey -i "$src" \
             -vf "fps=1/$iv,scale=320:-2,tile=3x3" -frames:v 1 -q:v 3 "$out" 2>>"$LOG"; then
          ok "Saved: $(pretty "$out")"
@@ -4093,9 +4216,10 @@ make_thumb() {
               -vf "fps=1/$iv,scale=320:-2,tile=3x3" -frames:v 1 -q:v 3 "$out" 2>>"$LOG"; then
            ok "Saved: $(pretty "$out")"
          else
-           err "Contact sheet failed."; return 1
+           spin_stop; err "Contact sheet failed."; return 1
          fi
        fi
+       spin_stop
        yesno "Open it now?" n && open_file "$out";;
     *) return 1;;
   esac
@@ -4190,8 +4314,8 @@ move_dir() {   # $1 staged folder  $2 final folder (must not exist) -> 0 = moved
     while kill -0 "$pid" 2>/dev/null; do
       moved=$(find "$dst" -maxdepth 1 -type f | wc -l)
       (( total > 0 )) && p=$(( moved * 100 / total )) || p=0
-      printf '\r\033[K  moving frames to their folder: %d/%d (%d%%)' "$moved" "$total" "$p"
-      sleep 1
+      ui_line "moving frames" "$p" "$moved/$total"
+      sleep 0.3
     done
     printf '\r\033[K'
   fi
@@ -4423,18 +4547,20 @@ preset_race() {   # $1 optional video: every preset -> speed, size, time, qualit
       av1) have_enc libsvtav1 || continue;;
       vp9) have_enc libvpx-vp9 || continue;;
     esac
-    printf '  %-9s %srunning...%s' "$p" "$C_D" "$C_0"
+    spin_start "preset $p"
     race_encode
     if (( R_RC == 0 )); then
       spd=$(( RACE_SLEN_US * 100 / R_US ))
       est_sz=$(( R_SZ * RACE_FULL_US / RACE_SLEN_US ))
       est_t=$(( RACE_FULL_US * R_US / RACE_SLEN_US / 1000000 ))
       SSIM_VAL=""
-      if (( ! NOQUALITY )); then printf '\r\033[K  %-9s %smeasuring quality...%s' "$p" "$C_D" "$C_0"; quality_ssim "$R_TMP"; fi
+      if (( ! NOQUALITY )); then spin_set "" "measuring quality"; quality_ssim "$R_TMP"; fi
+      spin_stop
       lab=""; [[ -n $SSIM_VAL ]] && lab="${SSIM_VAL:0:6} $(ssim_label "$SSIM_VAL")"
       printf '\r\033[K  %-9s %5s x  %10s  %9s  %s\n' "$p" "$(fmt_x100 "$spd")" "$(human "$est_sz")" "$(fmt_time "$est_t")" "${lab:--}"
       names+=("$p"); spds+=("$spd"); szs+=("$est_sz"); qs+=("${SSIM_VAL:-0}"); tms+=("$est_t")
     else
+      spin_stop
       printf '\r\033[K  %-9s %sfailed (see log)%s\n' "$p" "$C_R" "$C_0"
     fi
     rm -f -- "$R_TMP"
@@ -4483,7 +4609,8 @@ cores_race() {   # $1 optional video, $2 = "apply" -> switch to a clearly better
   (( ${#cn[@]} < 3 )) && info "(no big/little split found or pinning unavailable: testing thread counts only)"
   for (( r = 1; r <= runs; r++ )); do
     for i in "${!cn[@]}"; do
-      printf '\r\033[K  run %d/%d: %s ...' "$r" "$runs" "${cn[i]}"
+      (( r == 1 && i == 0 )) && spin_start "CPU test"
+      spin_set $(( ((r - 1) * ${#cn[@]} + i) * 100 / (runs * ${#cn[@]}) )) "run $r/$runs: ${cn[i]}"
       if [[ -n ${cm[i]} ]]; then set_affinity "${cm[i]}" >/dev/null 2>&1; fi
       if [[ ${cs[i]%%|*} == auto ]]; then THREADS_PER_JOB=$BIG_N; else THREADS_PER_JOB=${ct[i]}; fi
       race_encode
@@ -4491,6 +4618,7 @@ cores_race() {   # $1 optional video, $2 = "apply" -> switch to a clearly better
       rm -f -- "$R_TMP"
     done
   done
+  spin_stop
   printf '\r\033[K'
   printf '  %s%-26s' "$C_D" "setup"; for (( r = 1; r <= runs; r++ )); do printf ' %7s' "run $r"; done; printf ' %9s%s\n' "average" "$C_0"
   for i in "${!cn[@]}"; do
@@ -4534,12 +4662,13 @@ stamina_test() {   # $1 optional video: repeat one encode and watch speed, tempe
   printf '  %s%-6s %6s %8s %7s  %s%s\n' "$C_D" "round" "time" "speed" "temp" "CPU clock (average)" "$C_0"
   while true; do
     r=$(( r + 1 ))
-    printf '  round %-3d %srunning...%s' "$r" "$C_D" "$C_0"
+    spin_start "heat test: round $r"
     freq_sample_start
     race_encode
     freq_sample_stop
     read_temp
     now_us; el=$(( (NOW_US - t_start) / 1000000 ))
+    spin_stop
     if (( R_RC != 0 )); then printf '\r\033[K  %sencode failed - see %s%s\n' "$C_R" "$(pretty "$LOG")" "$C_0"; break; fi
     spd=$(( RACE_SLEN_US * 100 / R_US )); all+=("$spd")
     (( r == 1 )) && { first=$spd; f0=$FREQ_AVG; }
@@ -4783,6 +4912,11 @@ SETUP_TABLE=(
   "extras|termux-notification|termux-api|notifications, gallery refresh (also needs the Termux:API app)|0"
   "extras|termux-open|termux-tools|opens files with Android apps|0"
   "extras|file|file|recognises file types|0"
+  "ai|git|git|downloads the AI engine source|0"
+  "ai|cmake|cmake|builds the AI engine|0"
+  "ai|make|make|builds the AI engine|0"
+  "ai|clang++|clang|C++ compiler for the AI engine|0"
+  "ai|curl|curl|downloads the AI models|0"
 )
 is_termux() { [[ ${PREFIX:-} == *com.termux* || -n ${TERMUX_VERSION:-} ]]; }
 
@@ -4793,6 +4927,7 @@ setup_status() {   # $1 group (all|core|w6w|perf|repair|extras) -> prints a tabl
   for row in "${SETUP_TABLE[@]}"; do
     IFS='|' read -r grp cmd pk why req <<<"$row"
     [[ $g == all || $g == "$grp" ]] || continue
+    [[ $g == all && $grp == ai ]] && continue          # the AI build tools are large: only on demand
     if tool_have "$cmd"; then
       printf '  %s✔%s %-18s %s%s%s\n' "$C_G" "$C_0" "$cmd" "$C_D" "$why" "$C_0"
     else
@@ -4839,7 +4974,9 @@ setup_storage() {   # shared-storage permission (Android shows a dialog the firs
 setup_run() {   # $1 group -> installs what is missing; never stops on optional failures. rc 1 only if a CORE tool is still missing
   local g=${1:-all} pk i=0 n res fail=0 core_bad=0 row grp cmd p2 why req
   local -a todo=() failed=() absent=()
-  mkdir -p "$CONF_DIR" 2>/dev/null; SETUP_LOG=$CONF_DIR/setup.log; : > "$SETUP_LOG"
+  mkdir -p "$CONF_DIR" 2>/dev/null; SETUP_LOG=$CONF_DIR/setup.log
+  [[ -s $SETUP_LOG ]] && mv -f -- "$SETUP_LOG" "$SETUP_LOG.old"
+  : > "$SETUP_LOG"
   if ! is_termux && ! tool_have pkg && [[ $(id -u 2>/dev/null) != 0 ]]; then
     warn "Not running in Termux and not root - install these yourself with your package manager:"
     setup_status "$g"; printf '  packages: %s\n' "${SETUP_MISSING[*]:-none}"; return 1
@@ -4848,22 +4985,20 @@ setup_run() {   # $1 group -> installs what is missing; never stops on optional 
   todo=("${SETUP_MISSING[@]}")
   if (( ${#todo[@]} == 0 )); then ok "Everything for '$g' is already installed."; setup_storage; return 0; fi
   info "Installing ${#todo[@]} package(s): ${todo[*]}   (log: $(pretty "$SETUP_LOG"))"
-  if ! pkg_refresh; then
+  if ! ui_task "package lists" "$SETUP_LOG" - pkg_refresh; then
     warn "Could not refresh the package lists (internet? try again, or run: termux-change-repo). Trying to install anyway ..."
   fi
   n=${#todo[@]}
   for pk in "${todo[@]}"; do
     i=$(( i + 1 ))
-    printf '  [%d/%d] %s ... ' "$i" "$n" "$pk"
-    res=1
-    pkg_install "$pk"; res=$?
+    ui_task "$i/$n $pk" "$SETUP_LOG" - pkg_install "$pk"; res=$?
     if (( res == 1 )); then            # one more try after refreshing (flaky mirrors are common)
-      pkg_refresh >/dev/null 2>&1; pkg_install "$pk"; res=$?
+      pkg_refresh >/dev/null 2>&1; ui_task "$i/$n $pk (again)" "$SETUP_LOG" - pkg_install "$pk"; res=$?
     fi
     case $res in
-      0) printf '%sinstalled%s\n' "$C_G" "$C_0";;
-      2) printf '%snot in the repository%s\n' "$C_Y" "$C_0"; absent+=("$pk");;
-      *) printf '%sfailed%s\n' "$C_R" "$C_0"; failed+=("$pk");;
+      0) ;;
+      2) warn "  $pk is not in this repository."; absent+=("$pk");;
+      *) failed+=("$pk");;
     esac
   done
   hash -r 2>/dev/null
@@ -4871,7 +5006,7 @@ setup_run() {   # $1 group -> installs what is missing; never stops on optional 
   for row in "${SETUP_TABLE[@]}"; do
     IFS='|' read -r grp cmd p2 why req <<<"$row"
     [[ $g == all || $g == "$grp" ]] || continue
-    [[ $req == 1 ]] && ! tool_have "$cmd" && core_bad=1
+    [[ $req == 1 ]] && ! tool_have "$cmd" && core_bad=1       # (no AI tool is "required")
   done
   (( ${#absent[@]} )) && info "Not available for this phone's repository: ${absent[*]} (optional - vc works without)."
   (( ${#failed[@]} )) && warn "Could not install: ${failed[*]}  - see $(pretty "$SETUP_LOG"). Check your connection and run: vc --setup"
@@ -5266,6 +5401,86 @@ ai_menu() {
   done
 }
 
+# ====================================================================== LOG CENTER (v3.9.2)
+REPORT_FILE=""; REPORT_SAVED=""
+log_files() {   # the logs that exist, newest first
+  local d f have=(); d=$(ai_dir)
+  for f in "$d/install.log" "$d/link.log" "$LOG" "$CONF_DIR/setup.log" "$CONF_DIR/selftest.log" "$JOURNAL"; do [[ -s $f ]] && have+=("$f"); done
+  (( ${#have[@]} )) && ls -t -- "${have[@]}"
+}
+vc_report() {   # -> REPORT_FILE : everything needed to understand a problem, most important first
+  local d f t tl='~'
+  mkdir -p "$CONF_DIR/logs"; REPORT_FILE=$CONF_DIR/logs/report.txt; d=$(ai_dir)
+  detect_ff_caps
+  {
+    echo "=== VidCompress report ==="
+    printf 'vc %s | script %s | %(%F %T)T\n' "$VERSION" "$(sha256sum -- "$SELF" 2>/dev/null | cut -c1-12)" -1
+    printf 'device: %s %s | Android %s | %s\n' "$(getprop ro.product.manufacturer)" "$(getprop ro.product.model)" "$(getprop ro.build.version.release)" "$(uname -m)"
+    printf 'ffmpeg %s | RAM available %s MB | free space %s\n' "${FF_VER:-?}" "$(awk '/^MemAvailable:/ { printf "%d", $2/1024 }' /proc/meminfo)" "$(human "$(free_bytes "$HOME")")"
+    for t in git cmake make clang; do command -v "$t" >/dev/null && "$t" --version | head -n1 || echo "$t: not installed"; done
+    printf 'AI: engine %s | ncnn built %s | model %s\n' "$(ai_has_engine && echo yes || echo no)" "$([[ -s $d/work/inst/lib/libncnn.a ]] && echo yes || echo no)" "$AI_MODEL"
+    echo; echo "=== recent warnings and errors ==="
+    grep -E ' (ERR|WARN) ' "$JOURNAL" | tail -n 12 | cut -c1-200
+    while IFS= read -r f; do
+      [[ -n $f && $f != "$JOURNAL" ]] || continue
+      echo; echo "=== ${f##*/} ($(date -r "$f" '+%F %H:%M')) - problem lines ==="
+      tr '\r' '\n' < "$f" | grep -nE 'error:|Error:|ERROR|FAIL|failed|undefined|cannot|unable|Unable|fatal|denied|No space|Killed' | tail -n 10 | cut -c1-200
+      echo "--- last lines ---"
+      tr '\r' '\n' < "$f" | tail -n 20 | cut -c1-200
+    done < <(log_files)
+  } 2>/dev/null | { local line; while IFS= read -r line; do printf '%s\n' "${line//"$HOME"/$tl}"; done; } > "$REPORT_FILE"
+}
+ui_copy() {   # $1 file -> clipboard: Termux:API when it works, else the terminal's own clipboard code (OSC 52, about 5.6 KB)
+  local z; z=$(fsize "$1")
+  if command -v termux-clipboard-set >/dev/null 2>&1 && timeout 5 termux-clipboard-set < "$1" >/dev/null 2>&1; then ok "Copied: the whole report is in the clipboard."; return 0; fi
+  [[ -t 1 ]] || { warn "No clipboard here. The report: $1"; return 1; }
+  printf '\033]52;c;%s\a' "$(head -c 5600 -- "$1" | base64 | tr -d '\n')"
+  ok "Copied$( (( z > 5600 )) && echo ' (first 5.6 KB: the newest errors)' ). Long-press in the chat and paste."
+  info "  Nothing pasted? Use 'Save to Download' and attach the file."
+}
+report_save() {   # -> REPORT_SAVED in Download/vc-logs
+  local dir=$HOME/storage/shared/Download/vc-logs
+  [[ -d $HOME/storage/shared ]] || dir=$HOME/vc-logs
+  mkdir -p "$dir" || { err "Cannot write to $(pretty "$dir")"; return 1; }
+  printf -v REPORT_SAVED '%s/vc-report-%(%Y%m%d-%H%M%S)T.txt' "$dir" -1
+  cp -f -- "$REPORT_FILE" "$REPORT_SAVED" || return 1
+  ok "Saved: $(pretty "$REPORT_SAVED")"
+  command -v termux-media-scan >/dev/null 2>&1 && { timeout 10 termux-media-scan "$REPORT_SAVED" >/dev/null 2>&1 & }
+  return 0
+}
+log_menu() {
+  local c i f
+  local -a files=()
+  while true; do
+    clear_screen
+    f=$(grep -c ' ERR ' "$JOURNAL" 2>/dev/null); ui_title "Logs & reports" "${f:-0} errors recorded"
+    ui_items "1|Copy report" "2|Save file" "3|Share" "4|Show errors" "5|Open a log" "6|Clear logs" "b|Back"
+    ui_read c || return
+    case $c in
+      1) vc_report; ui_copy "$REPORT_FILE"; pause;;
+      2) vc_report; report_save; pause;;
+      3) vc_report
+         if report_save; then
+           command -v termux-open >/dev/null 2>&1 && timeout 30 termux-open --send "$REPORT_SAVED" || warn "Sharing is not available: attach the file from Download/vc-logs."
+         fi; pause;;
+      4) vc_report; sed -n '/recent warnings/,$p' "$REPORT_FILE" | head -n 60; pause;;
+      5) mapfile -t files < <(log_files)
+         (( ${#files[@]} )) || { warn "No logs yet."; pause; continue; }
+         for i in "${!files[@]}"; do printf ' %2d) %s  (%s)\n' $(( i + 1 )) "${files[i]##*/}" "$(human "$(fsize "${files[i]}")")"; done
+         f=$(ask "Which one" "1")
+         [[ $f =~ ^[0-9]+$ ]] && (( f >= 1 && f <= ${#files[@]} )) || continue
+         f=${files[f-1]}
+         if command -v less >/dev/null 2>&1; then less -R +G -- "$f"; else tail -n 80 -- "$f"; pause; fi;;
+      6) if yesno "Delete all logs?" n; then
+           while IFS= read -r f; do [[ -n $f ]] && rm -f -- "$f" "$f.old"; done < <(log_files)
+           rm -f -- "$CONF_DIR/logs/report.txt"; ok "Logs deleted."; sleep 1
+         fi;;
+      b|B|"") return;;
+      *) ui_bad "$c";;
+    esac
+  done
+}
+
 # ------------------------------------------------------------- main menu ----
 print_plan() {
   local tot
@@ -5310,7 +5525,7 @@ main_menu() {
     ui_sec "FIX & IMPROVE"
     ui_items "7|Repair" "e|Enhance" "a|AI center" "l|Remove logo" "k|Stabilize" "6|Subtitles"
     ui_sec "MORE"
-    ui_items "f|Get frames" "8|Tools" "t|Speed lab" "w|W6W vault" "r|Results" "c|Clear files" "0|Quit"
+    ui_items "f|Get frames" "8|Tools" "t|Speed lab" "w|W6W vault" "r|Results" "c|Clear files" "g|Logs" "0|Quit"
     ui_read c || exit 0
     case $c in
       1) choose_videos;;
@@ -5331,6 +5546,7 @@ main_menu() {
       r|R) results_menu;;
       c|C) SELECTED=();;
       a|A) ai_menu;;
+      g|G) log_menu;;
       0|q|Q) exit 0;;
       *) ui_bad "$c";;
     esac
@@ -5488,7 +5704,9 @@ picture with sub-pixel edge tracking, and steadies it):
 
 Other commands:
   vc --setup [GROUP]  install everything the features need (ffmpeg, openssl, xz, tar, gpac ...);
-                      GROUP = all (default) | core | w6w | perf | repair | extras
+                      GROUP = all (default) | core | w6w | perf | repair | extras | ai
+  vc --logs       log center (copy / save / share a report)
+  vc --report     make the report now, save it to Download and copy it
   vc --doctor     show which tools are installed (and offer to install the missing ones)
   vc --selftest [full|ai]   automatic self-test on this phone: compress, containers, frames, repair, .w6w ...
   vc --install    install this script as the 'vc' command
@@ -5539,6 +5757,9 @@ cleanup() {
     rm -rf -- "$BATCH_TMP"
   fi
   [[ -n $TMPD ]] && rm -rf -- "$TMPD"
+  [[ -n $UI_TASK_PID ]] && kill -TERM -- "-$UI_TASK_PID" 2>/dev/null
+  [[ -n $SPIN_PID ]] && kill "$SPIN_PID" 2>/dev/null
+  [[ -n $SPIN_FILE && $SPIN_FILE != /dev/null ]] && rm -f -- "$SPIN_FILE"
   local d
   for d in "$ENH_D" "$LGD" "$FSD"; do [[ -n $d && -d $d ]] && rm -rf -- "$d"; done
   [[ -n $FREQ_PID ]] && kill "$FREQ_PID" 2>/dev/null
@@ -5548,6 +5769,8 @@ cleanup() {
   wake_unlock
 }
 on_int() {
+  [[ -n $UI_TASK_PID ]] && kill -TERM -- "-$UI_TASK_PID" 2>/dev/null
+  [[ -n $SPIN_PID ]] && kill "$SPIN_PID" 2>/dev/null
   printf '\n'; warn "Interrupted - cleaning up."
   [[ -n $CUR_TMP ]] && rm -f -- "$CUR_TMP"
   if [[ -n $CUR_CLAIM && -f $CUR_CLAIM && ! -s $CUR_CLAIM ]]; then rm -f -- "$CUR_CLAIM" "$CUR_CLAIM.vcmove"; fi
@@ -5803,7 +6026,8 @@ w6w_collect() {   # args: files and folders -> W_LIST (every regular file, folde
   done
   (( ${#W_LIST[@]} ))
 }
-w6w_verify_pack() {   # $1 file $2 expected item count: the container must open, list every item and decrypt completely
+w6w_verify_pack() { spin_start "verifying the vault"; w6w_verify_pack_run "$@"; local rc=$?; spin_stop; return $rc; }
+w6w_verify_pack_run() {   # $1 file $2 expected item count: the container must open, list every item and decrypt completely
   local f=$1 want=$2 cnt
   w6w_unlock "$f" || return 1
   w6w_load "$f" || return 1
@@ -5887,8 +6111,10 @@ w6w_pack() {   # $1 output .w6w  then files/folders   (uses W6W_PWMODE, W6W_SQUE
     printf 'W6W1%s' "$mode"; w6w_hex2bin "0$flag"; printf '\0\0'
     w6w_hex2bin "$salt"; w6w_hex2bin "$iv"
   } > "$out.part"
+  spin_start "encrypting"
   ( cd "$wd" && tar -chf - W6W.MANIFEST "${fl[@]}" ) | openssl enc -aes-256-cbc -K "$W6W_KEY" -iv "$iv" >> "$out.part"
   ps=("${PIPESTATUS[@]}")
+  spin_stop
   if (( ps[0] != 0 || ps[1] != 0 )); then
     err "Packing failed (archiver exit ${ps[0]}, encryption exit ${ps[1]}) - nothing was written."
     rm -rf -- "$wd" "$out.part"; return 1
@@ -5952,7 +6178,8 @@ w6w_show() {   # $1 file (loaded)
 }
 
 # ---------------------------------------------------------------- extract / convert / play
-w6w_take() {   # $1 file  $2 workdir  $3.. indexes (none = every item of the manifest) -> 0 only if each was extracted as a regular file
+w6w_take() { spin_start "decrypting"; w6w_take_run "$@"; local rc=$?; spin_stop; return $rc; }
+w6w_take_run() {   # $1 file  $2 workdir  $3.. indexes (none = every item of the manifest) -> 0 only if each was extracted as a regular file
   local f=$1 wd=$2 i m ok=1
   local -a want=() names=()
   shift 2
@@ -6494,7 +6721,8 @@ logo_del() {   # $1 index
   done
   LG_N=$(( LG_N - 1 ))
 }
-logo_detect_fixed() {   # $1 src $2 wd -> instances ; rc 0 found, 1 none, 2 error
+logo_detect_fixed() { spin_start "finding logos"; logo_detect_fixed_run "$@"; local rc=$?; spin_stop; return $rc; }
+logo_detect_fixed_run() {   # $1 src $2 wd -> instances ; rc 0 found, 1 none, 2 error
   local src=$1 wd=$2 i rc AW AH
   logo_adims
   info "  Looking for fixed logos ($LOGO_SAMPLES frames, from the very first frame to the end, sensitivity: $LOGO_SENS) ..."
@@ -6926,7 +7154,8 @@ logo_pattern_ncc() {   # $1 edge file 1  $2 "x0 y0 x1 y1 aw ah"  $3 edge file 2 
         c = (sab - sa * sb / n) / sqrt(va * vb); if (c > best) best = c }
       printf "%.3f", best }'
 }
-logo_detect_moving() {   # $1 src $2 wd -> instances (one per place, with time spans) ; rc 0 found, 1 none, 2 error
+logo_detect_moving() { spin_start "logo scan"; logo_detect_moving_run "$@"; local rc=$?; spin_stop; return $rc; }
+logo_detect_moving_run() {   # $1 src $2 wd -> instances (one per place, with time spans) ; rc 0 found, 1 none, 2 error
   # v3.5.3: windows overlap (default 50 %) and sit close together, the first window starts AT the first frame and a short
   # head / tail window watches the first and last seconds; every switch time is found with a 12-fps presence scan
   # (about 0.08 s accurate) instead of a few single-frame questions; a place seen only once is accepted when it looks like a logo already found.
@@ -6954,7 +7183,7 @@ logo_detect_moving() {   # $1 src $2 wd -> instances (one per place, with time s
   info "  Scanning for moving logos: $nwin window(s) of ${Lw}s, ${LOGO_OVERLAP}% overlap, from the very first frame (sensitivity: $LOGO_SENS) - this takes a while ..."
   awk -v s="$stride" -v l="$Lw" 'BEGIN{ exit !(s > l * 1.05) }' && info "  (The video is long: the windows are spread over it with gaps. For a finer scan: --logo-windows N, or cut a part with -S / -E.)"
   for (( k = 0; k < nwin; k++ )); do
-    printf '\r  window %d/%d ' $(( k + 1 )) "$nwin"
+    spin_set $(( k * 100 / nwin )) "window $(( k + 1 ))/$nwin"
     rm -f -- "$wd/w.raw"
     fpsv=$(awk -v k="${WK[k]}" -v l="${WL[k]}" 'BEGIN{ printf "%.4f", k / l }')
     WU[k]=0
@@ -8171,7 +8400,8 @@ fs_frames() {   # $1 src [extra output args] -> small gray pictures (raw) on std
   ffmpeg -nostdin -v error "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -an -sn -dn -vf "scale=${FS_AW}:${FS_AH}:flags=area,format=gray,setpts=N/(30*TB)" \
     "${FPSMODE_OPT[@]}" "${ENCTB_OPT[@]}" "$@" -f rawvideo -pix_fmt gray - 2>>"$LOG"
 }
-fs_detect() {   # $1 src -> FS_QC[1..FS_NQ] (corners TL TR BR BL, tracker pixels) and FS_QS[] (scores) ; rc 0 = something found
+fs_detect() { spin_start "finding frame"; fs_detect_run "$@"; local rc=$?; spin_stop; return $rc; }
+fs_detect_run() {   # $1 src -> FS_QC[1..FS_NQ] (corners TL TR BR BL, tracker pixels) and FS_QS[] (scores) ; rc 0 = something found
   local out line
   FS_QC=(); FS_QS=(); FS_NQ=0
   out=$(fs_frames "$1" -frames:v 1 | od -An -v -tu1 -w"$FS_AW" | awk -v AW="$FS_AW" -v AH="$FS_AH" -v MODE=detect -f "$FSD/fs_track.awk" 2>>"$LOG")
@@ -8238,14 +8468,19 @@ fs_track_run() {   # $1 src $2 out.txt [awk -v ...] : follows the frame in every
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     n=$(wc -l < "$out" 2>/dev/null); n=${n:-0}
-    printf '\r  Following the frame: %d / %d pictures (%d%%)  %ds ' "$n" "$total" $(( n * 100 / total )) $(( SECONDS - t0 ))
-    sleep 1
+    if [[ -t 1 ]]; then
+      local el=$(( SECONDS - t0 )) x
+      ui_mmss "$el"; x=$UI_T; (( n > 0 )) && { ui_mmss $(( el * (total - n > 0 ? total - n : 0) / n )); x="left $UI_T · $x"; }
+      ui_line "following" $(( n * 100 / total > 100 ? 100 : n * 100 / total )) "$x · $n/$total"
+    fi
+    sleep 0.25
   done
   wait "$pid"
-  printf '\r\033[K'
+  [[ -t 1 ]] && printf '\r\033[K'
   n=$(grep -c '^T ' "$out" 2>/dev/null); (( n >= 2 ))
 }
-fs_global() {   # $1 src -> FS_GRAPH for the whole-picture mode
+fs_global() { spin_start "measuring shake"; fs_global_run "$@"; local rc=$?; spin_stop; return $rc; }
+fs_global_run() {   # $1 src -> FS_GRAPH for the whole-picture mode
   local src=$1 sm
   sm=$(awk -v s="${FS_SMOOTH:-0.8}" -v f="$SRC_FPS" 'BEGIN{ v = int(s * f / 2 + 0.5); if (v < 3) v = 3; print v }')
   if have_filter vidstabdetect && have_filter vidstabtransform; then
@@ -8403,7 +8638,7 @@ fs_tool_one() {   # menu tool: one video (pick_target / FORCE_TARGET) with quest
 #     art       Real-ESRGAN x4plus anime 6B        9 MB    drawings, anime, illustrations
 #   The models enlarge 4x; the result is then fitted to the size you asked for (2x by default) with a lanczos step - supersampling.
 AI_MODEL=lite; AI_TILE=0; AI_THREADS=0; AI_INSTALL_ONLY=0; AI_STATUS_ONLY=0
-AI_NCNN_TAG=20250916; AI_NCNN_COMMIT=${VC_NCNN_COMMIT-c4193aa};      # the commit of that release on GitHub
+AI_NCNN_TAG=20250916; AI_NCNN_COMMIT=${VC_NCNN_COMMIT-c4193aadbbb56582aa87b1850dd3d98fb8fd936d};      # the commit of that release on GitHub
 AI_PINS=""      # "file=sha256 file=sha256" - fixed hashes; when empty, the hash of the first download is remembered and checked from then on
  AI_MODEL_BASE="https://raw.githubusercontent.com/upscayl/upscayl/main/resources/models"
 AI_MF=""; AI_MB=0; AI_MP=0; AI_MD=""
@@ -8417,13 +8652,6 @@ ai_model_info() {   # $1 lite|standard|art -> AI_MF (file name) AI_MB AI_MP (byt
   esac
 }
 ai_has_engine() { [[ -x $(ai_dir)/bin/vc_sr ]]; }
-ai_ncnn_ready() {
-  local inst=$1 commit
-  [[ -s $inst/lib/libncnn.a && -s $inst/include/ncnn/net.h && -s $inst/include/ncnn/cpu.h && -s $inst/include/ncnn/simpleocv.h ]] || return 1
-  [[ -s $inst/VC_NCNN_COMMIT ]] || return 1
-  IFS= read -r commit < "$inst/VC_NCNN_COMMIT"
-  [[ -n $commit && $commit == "$AI_NCNN_COMMIT"* ]]
-}
 ai_sha() { sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1; }
 ai_check_hash() {   # $1 file -> 0 when its SHA-256 is the expected one (the first time without a pin: remember it)
   local f=$1 n=${1##*/} sums=${1%/*}/SHA256SUMS have want="" p h x
@@ -8443,14 +8671,15 @@ ai_has_model() {   # $1 name
 }
 ai_status() {
   local m d; d=$(ai_dir)
-  printf '\n%s== AI engine (Real-ESRGAN on the CPU) ==%s\n' "$C_B" "$C_0"
-  if [[ ${1:-} == short ]]; then
-    if ai_has_engine; then ok "Engine: installed"; else warn "Engine: not installed"; fi
-    ai_model_info "$AI_MODEL"
-    if ai_has_model "$AI_MODEL"; then ok "Model $AI_MODEL: installed"
-    else printf '  - Model %s: not downloaded (%s)\n' "$AI_MODEL" "$(human $(( AI_MB + AI_MP )))"; fi
-    return
+  if [[ ${1:-} == short ]]; then      # for the AI center: fits a phone screen
+    printf '\n  Engine : %s\n' "$(ai_has_engine && echo "installed" || echo "not installed")"
+    for m in lite standard art; do
+      ai_model_info "$m"
+      printf '  %-8s %-9s %s\n' "$m" "$(human $(( AI_MB + AI_MP )))" "$(ai_has_model "$m" && echo "ready" || echo "not downloaded")"
+    done
+    echo; return 0
   fi
+  printf '\n%s== AI engine (Real-ESRGAN on the CPU) ==%s\n' "$C_B" "$C_0"
   if ai_has_engine; then ok "Engine: installed ($d/bin/vc_sr)"; else warn "Engine: not installed  (vc --ai-install builds it, once)"; fi
   for m in lite standard art; do
     ai_model_info "$m"
@@ -8469,10 +8698,11 @@ ai_get_model() {   # $1 name -> the two model files in place and checked
   local d f
   ai_model_info "$1" || { err "Unknown AI model: $1 (lite | standard | art)"; return 1; }
   ai_has_model "$1" && return 0
-  d=$(ai_dir)/models; mkdir -p "$d"
+  d=$(ai_dir)/models; mkdir -p "$d" "$CONF_DIR"
   info "  Downloading the model '$1' ($(human $(( AI_MB + AI_MP )))) ..."
   for f in param bin; do
-    ai_fetch "$AI_MODEL_BASE/$AI_MF.$f" "$d/$AI_MF.$f.part" || { err "  Download failed: $AI_MF.$f (is the internet on?)"; rm -f -- "$d/$AI_MF.$f.part"; return 1; }
+    UI_FILE="$d/$AI_MF.$f.part"; UI_TOTAL=$AI_MP; [[ $f == bin ]] && UI_TOTAL=$AI_MB
+    ui_task "$1 $f" "$LOG" _pct_size ai_fetch "$AI_MODEL_BASE/$AI_MF.$f" "$d/$AI_MF.$f.part" || { err "  Download failed: $AI_MF.$f (is the internet on?)"; rm -f -- "$d/$AI_MF.$f.part"; return 1; }
     mv -f -- "$d/$AI_MF.$f.part" "$d/$AI_MF.$f"
   done
   ai_has_model "$1" || { err "  The downloaded model files have the wrong size or SHA-256 - removed. Try again."; rm -f -- "$d/$AI_MF".param "$d/$AI_MF".bin; return 1; }
@@ -8487,6 +8717,7 @@ ai_write_tool() {   # $1 file.cpp
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -8511,6 +8742,8 @@ static bool has_ext(const std::string& n)
 static int upscale(ncnn::Net& net, const cv::Mat& bgr, cv::Mat& out, int tile, int pre)
 {
     const int w = bgr.cols, h = bgr.rows;
+    const int ntiles = ((w + tile - 1) / tile) * ((h + tile - 1) / tile);
+    int ktile = 0;
     out.create(h * SCALE, w * SCALE, CV_8UC3);
     const float norm[3] = {1 / 255.f, 1 / 255.f, 1 / 255.f};
     for (int ty = 0; ty < h; ty += tile)
@@ -8538,6 +8771,8 @@ static int upscale(ncnn::Net& net, const cv::Mat& bgr, cv::Mat& out, int tile, i
                 float* p = in.channel(c);
                 for (int i = 0; i < iw * ih; i++) p[i] *= norm[c];
             }
+            printf("TILE %d %d\n", ++ktile, ntiles);
+            fflush(stdout);
             ncnn::Extractor ex = net.create_extractor();
             ex.input("data", in);
             ncnn::Mat o;
@@ -8627,74 +8862,110 @@ int main(int argc, char** argv)
 }
 VC_SR_CPP_EOF
 }
-ai_install_engine() {   # build ncnn (only the needed layers) and the inference tool. rc 0 ok
-  local d w cxx n keep offs=() arch cfg=() jobs lg inst
-  ai_has_engine && return 0
-  d=$(ai_dir); w=$d/work; mkdir -p "$d/bin" "$w"; lg=$d/install.log
-  if [[ -s $lg ]]; then mv -f -- "$lg" "$lg.previous" || { err "  Could not preserve the previous AI install log: $lg"; return 1; }; fi
-  : > "$lg"
-  info "  Building the AI engine (ncnn + a small tool). This is done once and takes a few minutes (5-25 on a phone); the log: $lg"
-  if command -v pkg >/dev/null 2>&1 && [[ -n ${PREFIX:-} ]]; then
-    info "  Termux: installing the build tools one at a time ..."
-    for n in git cmake make clang libomp; do
-      pkg install -y "$n" >>"$lg" 2>&1 || warn "  Could not install '$n' - continuing if the tool is already available."
+AI_LG=""
+ai_step() {   # $1 step $2 title $3 rough percent of the whole install that is behind us
+  printf '\n %sStep %s/4%s  %s %s(whole job ~%s%%)%s\n' "$C_B" "$1" "$C_0" "$2" "$C_D" "$3" "$C_0"
+  printf '\n=== STEP %s/4: %s [%(%F %T)T]\n' "$1" "$2" -1 >>"$AI_LG"
+}
+ai_fail() {   # $1 what went wrong: message, the last error lines, and how to copy the report
+  err "  $1"
+  tr '\r' '\n' < "$AI_LG" | grep -E 'error:|Error:|undefined|cannot|unable|fatal|No space|Killed' | tail -n 5 | cut -c1-200 >&2
+  warn "  Copy the report:  menu g (Logs) then 1,  or run:  vc --report"
+}
+ai_deps() {   # the tools the engine is built with: install only what is missing
+  local t miss=()
+  for t in git cmake make; do tool_have "$t" || miss+=("$t"); done
+  tool_have clang++ || tool_have c++ || tool_have g++ || miss+=(clang)
+  tool_have curl || tool_have wget || miss+=(curl)
+  (( ${#miss[@]} == 0 )) && { ok "  Build tools: all present."; return 0; }
+  info "  Missing build tools: ${miss[*]}"
+  setup_run ai
+  hash -r 2>/dev/null
+  for t in git cmake make; do tool_have "$t" || { err "  '$t' is missing (Termux: pkg install $t). Report: vc --report"; return 1; }; done
+  return 0
+}
+ai_ncnn_ready() {   # $1 work dir -> 0 = a finished ncnn build of the expected source is there; else prints why not
+  local w=$1 f head
+  for f in lib/libncnn.a include/ncnn/net.h include/ncnn/cpu.h include/ncnn/simpleocv.h; do [[ -s $w/inst/$f ]] || { echo "missing $f"; return 1; }; done
+  [[ -z $AI_NCNN_COMMIT ]] && return 0
+  head=$(git -C "$w/ncnn" rev-parse HEAD 2>/dev/null)
+  [[ $head == "$AI_NCNN_COMMIT"* ]] || { echo "the source there is commit '${head:0:12}'"; return 1; }
+}
+ai_link_tool() {   # $1 source.cpp $2 ncnn prefix $3 program $4 compiler -> 0 = built and it starts
+  local src=$1 inst=$2 out=$3 cxx=$4 omp libs
+  # On Android ncnn uses the system's log and asset functions, so -llog -landroid must follow -lncnn (other systems do not have them)
+  for omp in "-fopenmp" "-fopenmp -static-openmp" ""; do
+    for libs in "-llog -landroid" ""; do
+      echo "== link: ${omp:-no openmp flag} ${libs:-no android libs}"
+      "$cxx" -O2 -std=c++11 $omp "$src" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn $libs -o "$out" || continue
+      "$out" </dev/null >/dev/null 2>&1; (( $? == 2 )) && return 0      # 2 = it runs and printed its usage
+      echo "== the program was built but does not start"; rm -f -- "$out"
     done
-  fi
-  for n in git cmake make; do command -v "$n" >/dev/null 2>&1 || { err "  '$n' is missing - install it (Termux: pkg install $n) and run again."; return 1; }; done
-  for n in clang++ c++ g++; do command -v "$n" >/dev/null 2>&1 && { cxx=$n; break; }; done
-  [[ -n $cxx ]] || { err "  No C++ compiler found (Termux: pkg install clang)."; return 1; }
+  done
+  return 1
+}
+ai_install_engine() {   # build ncnn (only the needed layers) and the inference tool. rc 0 ok
+  local d w cxx="" name keep offs=() arch cfg=() jobs inst mem commit layer why t0=$SECONDS
+  local -a copt=()
+  ai_has_engine && return 0
+  d=$(ai_dir); w=$d/work; mkdir -p "$d/bin" "$w"; AI_LG=$d/install.log
+  [[ -s $AI_LG ]] && mv -f -- "$AI_LG" "$AI_LG.old"
+  { printf 'VidCompress %s - AI engine install - %(%F %T)T\n' "$VERSION" -1; uname -a; } > "$AI_LG"
+  info "  Building the AI engine (once; 5-25 min on a phone). Log: $(pretty "$AI_LG")"
+  ai_deps || return 1
+  for name in clang++ c++ g++; do command -v "$name" >/dev/null 2>&1 && { cxx=$name; break; }; done
+  [[ -n $cxx ]] || { ai_fail "No C++ compiler found (Termux: pkg install clang)."; return 1; }
   inst=$w/inst
-  if ai_ncnn_ready "$inst"; then
-    info "  Reusing the previously built ncnn library."
+  if why=$(ai_ncnn_ready "$w"); then
+    ok "  ncnn is already built (earlier run): steps 1-3 are skipped."
   else
+    echo "not reusing an earlier build: $why" >>"$AI_LG"
     rm -rf -- "$w"; mkdir -p "$w"
-    info "  Step 1/4: getting ncnn $AI_NCNN_TAG ..."
-    git clone --quiet --depth 1 --branch "$AI_NCNN_TAG" https://github.com/Tencent/ncnn.git "$w/ncnn" >>"$lg" 2>&1 || { err "  Could not download ncnn from GitHub (is the internet on?)."; rm -rf -- "$w"; return 1; }
-    n=$(git -C "$w/ncnn" rev-parse HEAD 2>/dev/null)
+    ai_step 1 "download the ncnn source" 0
+    ui_task "clone ncnn" "$AI_LG" _pct_git env GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone --progress --depth 1 \
+      --branch "$AI_NCNN_TAG" https://github.com/Tencent/ncnn.git "$w/ncnn" || { ai_fail "Could not download ncnn from GitHub (is the internet on?)."; rm -rf -- "$w"; return 1; }
     if [[ -n $AI_NCNN_COMMIT ]]; then
-      [[ $n == "$AI_NCNN_COMMIT"* ]] || { err "  The downloaded ncnn source is not the expected commit ($AI_NCNN_COMMIT, got ${n:0:7}) - not building it."; rm -rf -- "$w"; return 1; }
-      ok "  ncnn source checked: commit $n   (the full 40-character id; it can replace the short one in AI_NCNN_COMMIT)"
+      commit=$(git -C "$w/ncnn" rev-parse HEAD 2>/dev/null)
+      [[ $commit == "$AI_NCNN_COMMIT"* ]] || { ai_fail "The downloaded ncnn source is not the expected commit ($AI_NCNN_COMMIT, got ${commit:0:7}) - not building it."; rm -rf -- "$w"; return 1; }
+      ok "  source checked: commit ${commit:0:7}"
     fi
     # only the layers the Real-ESRGAN models use are built: the build is about 8x faster
     keep=" concat convolution eltwise input prelu split binaryop interp pixelshuffle padding packing cast crop relu clip reshape flatten permute memorydata "
-    for n in $(grep -o 'ncnn_add_layer([A-Za-z0-9_]*' "$w/ncnn/src/CMakeLists.txt" | sed 's/.*(//' | tr 'A-Z' 'a-z'); do [[ $keep == *" $n "* ]] || offs+=(-DWITH_LAYER_"$n"=OFF); done
+    for layer in $(grep -o 'ncnn_add_layer([A-Za-z0-9_]*' "$w/ncnn/src/CMakeLists.txt" | sed 's/.*(//' | tr 'A-Z' 'a-z'); do [[ $keep == *" $layer "* ]] || offs+=(-DWITH_LAYER_"$layer"=OFF); done
     arch=$(uname -m)
     case $arch in
       x86_64|amd64) cfg=(-DNCNN_RUNTIME_CPU=OFF); grep -qw avx2 /proc/cpuinfo 2>/dev/null && cfg+=(-DNCNN_AVX2=ON) || cfg+=(-DNCNN_AVX2=OFF -DNCNN_AVX=OFF);;
-      *) cfg=();;
     esac
     jobs=$(nproc 2>/dev/null || echo 2)
-    local mem                                   # a C++ compile job needs about 700 MB; too many get killed by Android
-    mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 716800 }' /proc/meminfo 2>/dev/null)
+    mem=$(awk '/^MemAvailable:/ { printf "%d", $2 / 716800 }' /proc/meminfo 2>/dev/null)     # a C++ job needs about 700 MB
     [[ $mem =~ ^[0-9]+$ ]] && (( mem < jobs )) && jobs=$(( mem > 0 ? mem : 1 ))
-    info "  Step 2/4: configuring ($arch) ..."
-    cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
-      -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
-      -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1 \
-      || { warn "  OpenMP was not found - building without it (slower)."; rm -rf -- "$w/build"
-           cmake -S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DNCNN_VULKAN=OFF -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
-             -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=ON -DNCNN_SIMPLEOCV=ON -DNCNN_INT8=OFF -DNCNN_BF16=OFF \
-             -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF "${cfg[@]}" "${offs[@]}" >>"$lg" 2>&1; } \
-      || { err "  The configuration failed - see $lg"; return 1; }
-    info "  Step 3/4: building ncnn with $jobs job(s) - the long part ..."
-    { cmake --build "$w/build" -j "$jobs" >>"$lg" 2>&1 \
-        || { warn "  The build stopped - trying again with one job (less memory) ..."; cmake --build "$w/build" -j 1 >>"$lg" 2>&1; }; } && cmake --install "$w/build" >>"$lg" 2>&1 || { err "  The build failed - see $lg"; return 1; }
-    printf '%s\n' "$n" > "$inst/VC_NCNN_COMMIT"
-    ai_ncnn_ready "$inst" || { err "  The installed ncnn files are incomplete - see $lg"; return 1; }
+    copt=(-S "$w/ncnn" -B "$w/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$inst" -DCMAKE_INSTALL_LIBDIR=lib -DNCNN_VULKAN=OFF
+      -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_SHARED_LIB=OFF -DNCNN_SIMPLEOCV=ON
+      -DNCNN_INT8=OFF -DNCNN_BF16=OFF -DNCNN_PIXEL_DRAWING=OFF -DNCNN_PIXEL_AFFINE=OFF -DNCNN_PIXEL_ROTATE=OFF -DNCNN_C_API=OFF -DNCNN_PYTHON=OFF)
+    ai_step 2 "configure ($arch)" 3
+    ui_task "cmake configure" "$AI_LG" - cmake "${copt[@]}" -DNCNN_OPENMP=ON "${cfg[@]}" "${offs[@]}" || {
+      warn "  Configuring with OpenMP failed - trying without it (slower)."; rm -rf -- "$w/build"
+      ui_task "cmake configure (no OpenMP)" "$AI_LG" - cmake "${copt[@]}" -DNCNN_OPENMP=OFF -DNCNN_SIMPLEOMP=ON "${cfg[@]}" "${offs[@]}" \
+        || { ai_fail "The configuration failed."; return 1; }; }
+    ai_step 3 "build ncnn ($jobs job(s), the long part)" 8
+    ui_task "compiling ncnn" "$AI_LG" _pct_cmake cmake --build "$w/build" -j "$jobs" || {
+      warn "  The build stopped - trying again with one job (less memory)."
+      ui_task "compiling ncnn (1 job)" "$AI_LG" _pct_cmake cmake --build "$w/build" -j 1 || { ai_fail "The build failed."; return 1; }; }
+    ui_task "installing ncnn" "$AI_LG" - cmake --install "$w/build" || { ai_fail "The build could not be installed."; return 1; }
   fi
-  info "  Step 4/4: compiling the small AI tool ..."
+  ai_step 4 "compile the AI tool" 95
   ai_write_tool "$w/vc_sr.cpp"
-  if ! "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -llog -landroid -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
-    && ! "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -llog -landroid -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
-    && ! "$cxx" -O2 -std=c++11 -fopenmp "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1 \
-    && ! "$cxx" -O2 -std=c++11 "$w/vc_sr.cpp" -I "$inst/include/ncnn" -L "$inst/lib" -lncnn -o "$d/bin/vc_sr" >>"$lg" 2>&1; then
-    err "  Linking the AI tool failed. Recent linker output from $lg:"
-    tail -n 25 "$lg"
+  : > "$d/link.log"
+  if ! ui_task "compiling vc_sr" "$d/link.log" - ai_link_tool "$w/vc_sr.cpp" "$inst" "$d/bin/vc_sr" "$cxx"; then
+    cat "$d/link.log" >>"$AI_LG"
+    ai_fail "Compiling the tool failed."
+    warn "  ncnn stays built: the next try only repeats step 4. (From zero: AI center > Delete AI.)"
     return 1
   fi
+  cat "$d/link.log" >>"$AI_LG"
   rm -rf -- "$w"
-  ai_has_engine || { err "  The tool was not produced."; return 1; }
-  ok "  AI engine installed."
+  ai_has_engine || { ai_fail "The tool was not produced."; return 1; }
+  ui_mmss $(( SECONDS - t0 )); ok "  AI engine installed in $UI_T."
   return 0
 }
 ai_install() {   # $1 model -> engine + model ready. rc 0 ok
@@ -8730,7 +9001,8 @@ enh_probe_img() {   # $1 picture -> EN_W EN_H
   EN_W=${r%%,*}; EN_H=${r##*,}
   [[ $EN_W =~ ^[0-9]+$ && $EN_H =~ ^[0-9]+$ ]] && (( EN_W > 0 && EN_H > 0 ))
 }
-enh_analyze() {   # $1 src $2 1 = a picture, 0 = a video (needs EN_W EN_H and DUR) -> EN_NOISE EN_BLOCK EN_SOFT EN_YAVG EN_YLOW EN_YHIGH EN_SAT
+enh_analyze() { spin_start "analysing"; enh_analyze_run "$@"; local rc=$?; spin_stop; return $rc; }
+enh_analyze_run() {   # $1 src $2 1 = a picture, 0 = a video (needs EN_W EN_H and DUR) -> EN_NOISE EN_BLOCK EN_SOFT EN_YAVG EN_YLOW EN_YHIGH EN_SAT
   local src=$1 isimg=$2 k n=6 t cw ch res ss
   EN_NOISE=0; EN_BLOCK=1; EN_SOFT=0.64; EN_YAVG=110; EN_YLOW=25; EN_YHIGH=215; EN_SAT=40
   cw=$(( EN_W < 448 ? EN_W : 448 )); ch=$(( EN_H < 252 ? EN_H : 252 ))
@@ -8917,10 +9189,20 @@ enh_ai_run() {   # $1 folder with pictures $2 folder for the enlarged ones $3 wa
     vcsr)
       EN_AI_FACTOR=4; ai_model_info "$AI_MODEL"
       tile=$AI_TILE; (( tile > 0 )) || { [[ $AI_MODEL == lite ]] && tile=128 || tile=96; }
-      "$(ai_dir)/bin/vc_sr" -m "$(ai_dir)/models/$AI_MF" -t "$tile" -j "$AI_THREADS" -i "$1" -o "$2" 2>>"$LOG" | while IFS= read -r c; do
-        [[ $c == PROGRESS* ]] && { set -- $c; printf '\r  AI: %s / %s  (%s s each)   ' "$2" "$3" "$4" >&2; }
-      done
-      rc=${PIPESTATUS[0]}; printf '\r\033[K' >&2
+      local total; total=$(find "$1" -maxdepth 1 -type f | wc -l); (( total > 0 )) || total=1
+      spin_start "AI upscaling"
+      "$(ai_dir)/bin/vc_sr" -m "$(ai_dir)/models/$AI_MF" -t "$tile" -j "$AI_THREADS" -i "$1" -o "$2" 2>>"$LOG" | {
+        local key a b rest done_=0 tk=0 tn=1 t0=$SECONDS p el x
+        while read -r key a b rest; do
+          case $key in TILE) tk=$a; tn=$b;; PROGRESS) done_=$a; tk=0;; *) continue;; esac
+          (( tn > 0 )) || tn=1
+          p=$(( (done_ * 1000 + tk * 1000 / tn) / (total * 10) )); (( p > 100 )) && p=100
+          el=$(( SECONDS - t0 )); x="picture $(( done_ < total ? done_ + 1 : total ))/$total"
+          (( p >= 3 )) && { ui_mmss $(( el * (100 - p) / p )); x+=" · left $UI_T"; }
+          spin_set "$p" "$x"
+        done
+      }
+      rc=${PIPESTATUS[0]}; spin_stop
       return "$rc";;
     realesrgan-ncnn-vulkan) EN_AI_FACTOR=4; realesrgan-ncnn-vulkan -i "$1" -o "$2" -n "${ENH_AI_MODEL:-realesrgan-x4plus}" -s 4 -f png >>"$LOG" 2>&1;;
     realsr-ncnn-vulkan)     EN_AI_FACTOR=4; realsr-ncnn-vulkan -i "$1" -o "$2" -s 4 -f png >>"$LOG" 2>&1;;
@@ -9036,7 +9318,8 @@ enh_ai_video() {   # $1 video: frames -> AI upscaler -> encode (with the classic
     rm -rf -- "$ENH_D"; ENH_D=""; add_result "$name" "$(human "$in_sz")" "-" "-" "-" "SKIPPED (no space for AI)" "$src" ""; return 0
   fi
   info "  Step 1/3: taking the pictures out ($nfr) - this needs disk space: about $(( nfr * EN_W * EN_H / 400000 )) MB ..."
-  ffmpeg -nostdin -v error -y "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -vf "${EN_PRE:-null},setpts=N/(30*TB)" "${FPSMODE_OPT[@]}" "${ENCTB_OPT[@]}" "$ENH_D/in/%08d.png" 2>>"$LOG" || rc=1
+  UI_DIR=$ENH_D/in; UI_TOTAL=$nfr
+  ui_task "taking pictures out" "$LOG" _pct_count ffmpeg -nostdin -v error -y "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -vf "${EN_PRE:-null},setpts=N/(30*TB)" "${FPSMODE_OPT[@]}" "${ENCTB_OPT[@]}" "$ENH_D/in/%08d.png" || rc=1
   if (( rc == 0 )); then
     local t1 t2 est ans
     mkdir -p "$ENH_D/p_in" "$ENH_D/p_out"; cp -f -- "$ENH_D/in/00000001.png" "$ENH_D/p_in/"
@@ -9063,8 +9346,8 @@ enh_ai_video() {   # $1 video: frames -> AI upscaler -> encode (with the classic
     vf+=",format=yuv420p"
     local -a aa=(-c:a copy)
     case $SRC_ACODEC in ""|aac|mp3|ac3|eac3|alac|opus) ;; *) aa=(-c:a aac -b:a 192k);; esac
-    ffmpeg -nostdin -v error -y -framerate "$fps" -i "$ENH_D/out/%08d.png" "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -map "1:a?" -vf "$vf" \
-      -c:v libx264 -crf "$CRF" -preset "$SPEED" "${aa[@]}" -shortest -movflags +faststart "$dst" 2>>"$LOG" || rc=1
+    run_ffmpeg "building video" 1 1 -framerate "$fps" -i "$ENH_D/out/%08d.png" "${IN_OPTS[@]}" -i "$src" -map 0:v:0 -map "1:a?" -vf "$vf" \
+      -c:v libx264 -crf "$CRF" -preset "$SPEED" "${aa[@]}" -shortest -movflags +faststart "$dst" || rc=1
   fi
   rm -rf -- "$ENH_D"; ENH_D=""
   if (( rc != 0 )) || [[ ! -s $dst ]]; then
@@ -9153,16 +9436,20 @@ ST_NOTE=""
 _st() {   # _st "name" function [args]  (function returns 0 = pass, 99 = skipped, else fail). Every test has its own time limit (ST_EACH seconds, default 420).
   local name=$1 s=$SECONDS rc pid dog lim=${ST_EACH:-420}
   shift
-  printf '  %-44s ' "$name"
   ST_NOTE=""; rm -f -- "$ST_LOG.note"
   # job control makes every background job a process group of its own: on a timeout the WHOLE group (ffmpeg and anything it started) is stopped
   set -m
-  ( { echo "=== $name"; "$@"; rc=$?; printf '%s' "$ST_NOTE" > "$ST_LOG.note"; exit "$rc"; } >>"$ST_LOG" 2>&1 </dev/null ) 2>/dev/null &
+  ( JOURNAL=""; { echo "=== $name"; "$@"; rc=$?; printf '%s' "$ST_NOTE" > "$ST_LOG.note"; exit "$rc"; } >>"$ST_LOG" 2>&1 </dev/null ) 2>/dev/null &
   pid=$!
   ( sleep "$lim"; kill -TERM -- "-$pid" 2>/dev/null; sleep 2; kill -KILL -- "-$pid" 2>/dev/null ) >/dev/null 2>&1 &
   dog=$!
   set +m
+  if [[ -t 1 ]]; then
+    while kill -0 "$pid" 2>/dev/null; do ui_mmss $(( SECONDS - s )); ui_line "$name" "" "$UI_T"; sleep 0.2; done
+    printf '\r\033[K'
+  fi
   wait_pid "$pid"; rc=$?
+  printf '  %-44s ' "$name"
   kill -TERM -- "-$dog" 2>/dev/null; kill "$dog" 2>/dev/null; wait "$dog" 2>/dev/null
   kill -KILL -- "-$pid" 2>/dev/null          # anything the test left behind
   [[ -s $ST_LOG.note ]] && ST_NOTE=$(<"$ST_LOG.note")
@@ -9447,6 +9734,13 @@ _stc_same_names() {   # two files with the same name, in parallel, relative outp
     [[ -s $ST_O/rel/same_compressed.$f && -s $ST_O/rel/same_compressed_1.$f ]] || { echo "a result is missing ($f)"; return 1; }
   done
 }
+_stc_report() {   # the log center: a warning and a failed install must both appear in the report
+  local d=$ST_O/rep
+  mkdir -p "$d/logs" "$d/ai"; printf 'x\nvc_sr.cpp:1: error: demo-problem in %s\n' "$HOME" > "$d/ai/install.log"
+  ( CONF_DIR=$d; LOG=$d/last_run.log; JOURNAL=$d/logs/journal.log
+    warn "demo-warning" 2>/dev/null; vc_report
+    grep -q 'demo-warning' "$REPORT_FILE" && grep -q 'error: demo-problem' "$REPORT_FILE" && ! grep -qF "$HOME" "$REPORT_FILE" )
+}
 _stc_installer() {
   (
     CONF_DIR=$ST_C/vidcompress; mkdir -p "$CONF_DIR"
@@ -9556,6 +9850,7 @@ selftest() {   # $1 quick (default) | full
     _st "parallel batch + screen rotation"  _stc_parallel
     _st "same names in parallel, both kept"  _stc_same_names
     _st "repair lab"                        _stc_lab
+    _st "log report (nothing private)"       _stc_report
     _st "installer logic (fake packages)"   _stc_installer
   fi
   printf '\n  %d passed, %d failed, %d skipped  (%ds)\n' "$ST_OK" "$ST_BAD" "$ST_SKIP" $(( SECONDS - t0 ))
@@ -9572,8 +9867,11 @@ main() {
   local STUDIO=0 FRAMES_MODE=0 RACE_MODE="" W6W_MODE=0 LAB_MODE=0
   refresh_cols; trap refresh_cols WINCH
   case ${1:-} in
-    --setup)   case ${2:-} in core|w6w|perf|repair|extras|all) do_setup "$2"; exit $?;; *) do_setup all; exit $?;; esac;;
+    --setup)   case ${2:-} in core|w6w|perf|repair|extras|ai|all) do_setup "$2"; exit $?;; *) do_setup all; exit $?;; esac;;
     --doctor)  check_deps; exit 0;;
+    --report)  mkdir -p "$CONF_DIR"; set_defaults; load_conf "$CONF"; vc_report; report_save; ui_copy "$REPORT_FILE"; exit 0;;
+    --logs)    mkdir -p "$CONF_DIR"; set_defaults; load_conf "$CONF"
+               if is_tty; then log_menu; else vc_report; cat -- "$REPORT_FILE"; fi; exit 0;;
     --selftest) selftest "${2:-quick}"; exit $?;;
     --install) do_install; exit;;
     --version) echo "VidCompress $VERSION  by $CREATOR  ($WEBSITE)"; exit;;
@@ -9582,6 +9880,8 @@ main() {
   esac
 
   mkdir -p "$CONF_DIR" "$PROF_DIR"
+  if (( $(fsize "$JOURNAL") > 262144 )); then tail -c 131072 "$JOURNAL" > "$JOURNAL.t" && mv -f "$JOURNAL.t" "$JOURNAL"; fi
+  journal RUN "vc $VERSION $*"
   set_defaults
   load_conf "$CONF"
   # sanitize values loaded from an older config

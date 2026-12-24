@@ -2,6 +2,17 @@
 
 All notable user-facing changes documented here are based on the version history embedded in [`vc.sh`](vc.sh). The entries below summarize the script's own documented release history; they do not imply that every version has a separate Git tag.
 
+## [3.9.2]
+
+### Added
+- Added an animated progress display with a progress bar, stage, elapsed time and estimated remaining time across operations.
+- Added a Log Center (`vc --logs`, `vc --report`) to collect diagnostic information, copy or save reports, share logs and review warnings/errors.
+- Added an AI prerequisite group available through `vc --setup ai`.
+
+### Improved
+- Setup installs only missing prerequisites and no longer requests `libomp` for the AI engine.
+- Warnings and errors are recorded in a journal for inclusion in diagnostic reports.
+
 ## [3.9.1]
 
 ### Fixed
@@ -262,7 +273,7 @@ All notable user-facing changes documented here are based on the version history
 
 ## Versioning notes
 
-- Current script version documented in `vc.sh`: **3.9.1**.
+- Current script version documented in `vc.sh`: **3.9.2**.
 - This changelog follows the version history embedded in the script.
 - Optional encoders and FFmpeg filters depend on the FFmpeg build installed on the device. Run `vc --doctor` to inspect available components.
 - For installation and usage instructions, see [`README.md`](README.md).
